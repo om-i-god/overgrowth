@@ -1,0 +1,441 @@
+<h2>Twelve looks: four new flower looks, plus the eight improved</h2>
+<p class="subtitle">The four flower looks are at the top. New across all of them: everything is lit from the light at the end of the tunnel, light shafts stream out of the portal, and layers grow outward from the rim. Canopy Light is rebuilt as dark leaf silhouettes, with a few leaves lit from behind. Old Growth is now a hollow mossy trunk plus tree-ring slices. Click every look you'd use. Double-click a look, or press ⤢, to see it fullscreen. Tell me in the terminal what reads as slop.</p>
+
+<div class="cards" data-multiselect style="grid-template-columns:repeat(2,1fr)">
+  <div class="card" data-choice="meadow" onclick="toggleSelect(this)">
+    <div class="card-image" style="position:relative;background:#000"><canvas data-look="8" width="480" height="300" style="width:100%;height:100%;display:block"></canvas><button class="fs">⤢</button></div>
+    <div class="card-body"><h3>Wildflower Meadow</h3><p>A grass tunnel scattered with small, irregular wildflower heads, each tilted at its own angle. Cream petals with gold centres.</p></div>
+  </div>
+  <div class="card" data-choice="poppy" onclick="toggleSelect(this)">
+    <div class="card-image" style="position:relative;background:#000"><canvas data-look="9" width="480" height="300" style="width:100%;height:100%;display:block"></canvas><button class="fs">⤢</button></div>
+    <div class="card-body"><h3>Poppy Fall</h3><p>Big crinkled poppy petals lit from behind, each with a dark blotch at its base, around rings of pollen-tipped stamens.</p></div>
+  </div>
+  <div class="card" data-choice="iris" onclick="toggleSelect(this)">
+    <div class="card-image" style="position:relative;background:#000"><canvas data-look="10" width="480" height="300" style="width:100%;height:100%;display:block"></canvas><button class="fs">⤢</button></div>
+    <div class="card-body"><h3>Iris Throat</h3><p>Fly down the throat of an iris: violet petal walls with fine veins, a yellow nectar guide and stamens.</p></div>
+  </div>
+  <div class="card" data-choice="bluebonnet" onclick="toggleSelect(this)">
+    <div class="card-image" style="position:relative;background:#000"><canvas data-look="11" width="480" height="300" style="width:100%;height:100%;display:block"></canvas><button class="fs">⤢</button></div>
+    <div class="card-body"><h3>Bluebonnet Field</h3><p>A tunnel of bluebonnet spikes: stacked blue florets with white tips on dark stems, swaying.</p></div>
+  </div>
+  <div class="card" data-choice="grass" onclick="toggleSelect(this)">
+    <div class="card-image" style="position:relative;background:#000"><canvas data-look="4" width="480" height="300" style="width:100%;height:100%;display:block"></canvas><button class="fs">⤢</button></div>
+    <div class="card-body"><h3>Tall Grass</h3><p>A tunnel of fewer, bolder blades bending in the wind, with moss underneath. Deep green and straw, lit by a low sun.</p></div>
+  </div>
+  <div class="card" data-choice="canopy" onclick="toggleSelect(this)">
+    <div class="card-image" style="position:relative;background:#000"><canvas data-look="5" width="480" height="300" style="width:100%;height:100%;display:block"></canvas><button class="fs">⤢</button></div>
+    <div class="card-body"><h3>Canopy Light</h3><p>Looking up through dark leaf clusters and boughs. A few leaves are lit from behind, and sun shafts come through the gaps.</p></div>
+  </div>
+  <div class="card" data-choice="fern" onclick="toggleSelect(this)">
+    <div class="card-image" style="position:relative;background:#000"><canvas data-look="6" width="480" height="300" style="width:100%;height:100%;display:block"></canvas><button class="fs">⤢</button></div>
+    <div class="card-body"><h3>Fern Hollow</h3><p>Arching fern fronds with tapered leaflets, a few lit from behind, over moss cushions.</p></div>
+  </div>
+  <div class="card" data-choice="oldgrowth" onclick="toggleSelect(this)">
+    <div class="card-image" style="position:relative;background:#000"><canvas data-look="7" width="480" height="300" style="width:100%;height:100%;display:block"></canvas><button class="fs">⤢</button></div>
+    <div class="card-body"><h3>Old Growth</h3><p>Fly down a hollow trunk with moss in the bark furrows and lichen on the plates, alternating with tree-ring slices.</p></div>
+  </div>
+  <div class="card" data-choice="frost" onclick="toggleSelect(this)">
+    <div class="card-image" style="position:relative;background:#000"><canvas data-look="0" width="480" height="300" style="width:100%;height:100%;display:block"></canvas><button class="fs">⤢</button></div>
+    <div class="card-body"><h3>Frost Hollow</h3><p>Frost feathers and leaf veins. Ice and deep teal, with one ember accent.</p></div>
+  </div>
+  <div class="card" data-choice="lichen" onclick="toggleSelect(this)">
+    <div class="card-image" style="position:relative;background:#000"><canvas data-look="1" width="480" height="300" style="width:100%;height:100%;display:block"></canvas><button class="fs">⤢</button></div>
+    <div class="card-body"><h3>Lichen Throat</h3><p>Lichen crusts and growth rings. Chartreuse, rust and pale bone on soot.</p></div>
+  </div>
+  <div class="card" data-choice="roots" onclick="toggleSelect(this)">
+    <div class="card-image" style="position:relative;background:#000"><canvas data-look="2" width="480" height="300" style="width:100%;height:100%;display:block"></canvas><button class="fs">⤢</button></div>
+    <div class="card-body"><h3>Root Choir</h3><p>Mycelium threads and venation. Bone, amber and oxblood on black.</p></div>
+  </div>
+  <div class="card" data-choice="tide" onclick="toggleSelect(this)">
+    <div class="card-image" style="position:relative;background:#000"><canvas data-look="3" width="480" height="300" style="width:100%;height:100%;display:block"></canvas><button class="fs">⤢</button></div>
+    <div class="card-body"><h3>Tide Glass</h3><p>Water ripples and erosion channels. Ultramarine, coral and foam.</p></div>
+  </div>
+</div>
+
+<style>
+  .fs{position:absolute;right:8px;top:8px;background:rgba(0,0,0,.55);color:#fff;border:1px solid rgba(255,255,255,.3);border-radius:4px;font-size:14px;padding:2px 7px;cursor:pointer}
+  canvas:fullscreen{width:100vw!important;height:100vh!important;object-fit:contain;background:#000}
+</style>
+
+<script>
+(function(){
+const VS=`#version 300 es
+in vec2 a;out vec2 vUv;void main(){vUv=a*.5+.5;gl_Position=vec4(a,0,1);}`;
+
+const SIM=`#version 300 es
+precision highp float;
+uniform sampler2D uPrev;uniform vec2 uRes;uniform float uTime;uniform int uLook;uniform vec3 uPal[4];
+uniform float uSky,uFall,uFb,uBump;
+in vec2 vUv;out vec4 o;
+float h1(float n){return fract(sin(n*127.1)*43758.5453);}
+vec2 h2(vec2 p){p=vec2(dot(p,vec2(127.1,311.7)),dot(p,vec2(269.5,183.3)));return fract(sin(p)*43758.5453);}
+float vn(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
+ return mix(mix(h2(i).x,h2(i+vec2(1,0)).x,f.x),mix(h2(i+vec2(0,1)).x,h2(i+vec2(1,1)).x,f.x),f.y);}
+float h3(vec3 p){return fract(sin(dot(p,vec3(127.1,311.7,74.7)))*43758.5453);}
+float vn3(vec3 p){vec3 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
+ return mix(mix(mix(h3(i),h3(i+vec3(1,0,0)),f.x),mix(h3(i+vec3(0,1,0)),h3(i+vec3(1,1,0)),f.x),f.y),
+            mix(mix(h3(i+vec3(0,0,1)),h3(i+vec3(1,0,1)),f.x),mix(h3(i+vec3(0,1,1)),h3(i+vec3(1,1,1)),f.x),f.y),f.z);}
+const mat2 M=mat2(1.6,1.2,-1.2,1.6);
+float fbm(vec2 p){float s=0.,a=.5;for(int i=0;i<5;i++){s+=a*vn(p);p=M*p;a*=.5;}return s;}
+float ridged(vec2 p){float s=0.,a=.5;for(int i=0;i<5;i++){float n=1.-abs(vn(p)*2.-1.);s+=a*n*n;p=M*p;a*=.5;}return s;}
+float fbm3(vec3 p){float s=0.,a=.5;for(int i=0;i<4;i++){s+=a*vn3(p);p=p*2.03+vec3(1.7,9.2,3.1);a*=.5;}return s;}
+float ridged3(vec3 p){float s=0.,a=.5;for(int i=0;i<4;i++){float n=1.-abs(vn3(p)*2.-1.);s+=a*n*n;p=p*2.03+vec3(1.7,9.2,3.1);a*=.5;}return s;}
+float vedge(vec2 p){vec2 i=floor(p),f=fract(p);float d1=8.,d2=8.;
+ for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){vec2 g=vec2(x,y);vec2 r=g+h2(i+g)-f;float d=dot(r,r);
+  if(d<d1){d2=d1;d1=d;}else if(d<d2){d2=d;}}
+ return sqrt(d2)-sqrt(d1);}
+mat2 rot(float a){float c=cos(a),s=sin(a);return mat2(c,-s,s,c);}
+
+// value: 0..1 palette c1->c2 | <0 silhouette | >1 lit from behind (toward the light colour)
+vec2 process(int k,vec2 q,float s,float t){
+ vec2 w=q+.7*vec2(fbm(q*1.1+s),fbm(q*1.1+s+5.2))-.35;
+ float rho=length(q);vec2 dir=q/max(rho,1e-4);float lr=log(max(rho,1e-3));
+ if(k==0){ // leaf venation
+  float e1=vedge(w*2.6+s),e2=vedge(w*8.+s*1.7);
+  float l=smoothstep(.07,.0,e1)+.55*smoothstep(.045,.0,e2);
+  float m=.28*fbm(w*5.);
+  return vec2(clamp(l,0.,1.),clamp(l+m,0.,1.));
+ }
+ if(k==1){ // frost feathers
+  vec2 d=rot(s)*w; d.x*=.45;
+  float r=ridged(d*4.+s);
+  float f=smoothstep(.5,.95,r);
+  return vec2(f,clamp(f+.12*fbm(w*9.),0.,1.));
+ }
+ if(k==2){ // lichen crust, rings only at the growing margins
+  float f=fbm(w*2.2+s);
+  float blob=smoothstep(.42,.47,f);
+  float margin=1.-smoothstep(.47,.62,f);
+  float rings=.5+.5*sin(f*90.);
+  float crust=fbm(q*18.+s);
+  return vec2(f*1.3-.25+.25*rings*margin,blob*(.6+.4*crust)*(1.-.35*rings*margin));
+ }
+ if(k==3){ // mycelium threads
+  float n=ridged(w*2.4+s);
+  float th=smoothstep(.8,.97,n);
+  float node=smoothstep(.985,1.,n)*2.;
+  return vec2(clamp(th*.7+node,0.,1.),clamp(th+node,0.,1.));
+ }
+ if(k==4){ // ripples
+  float v=0.;
+  for(int i=0;i<3;i++){vec2 c=(h2(vec2(s,float(i)))-.5)*3.;float L=length(w-c);
+   v+=sin(L*18.-t*1.6+float(i))*exp(-L*.6);}
+  float caus=pow(1.-abs(sin(v*1.7)),6.);
+  return vec2(caus,.25+.75*caus);
+ }
+ if(k==5){ // erosion channels
+  float n=fbm(w*1.6+s);
+  float ch=1.-smoothstep(.0,.035,abs(n-.5));
+  float sub=1.-smoothstep(.0,.02,abs(fbm(w*5.+s)-.5));
+  float bed=.3*fbm(w*12.);
+  return vec2(clamp(ch+.5*sub,0.,1.),clamp(ch+.5*sub+bed,0.,1.));
+ }
+ if(k==6){ // tall grass, tips lit from behind
+  float ang=atan(q.y,q.x);float cov=0.,val=0.;
+  for(int L=0;L<3;L++){
+   float n=float(40+L*23);
+   float a=ang/6.2831853*n+float(L)*.37;
+   float i=floor(a);float hb=h1(i*1.3+s+float(L)*7.);
+   float tip=.45+hb*.9+float(L)*.15, root=tip+1.8;
+   float u=clamp((rho-tip)/(root-tip),0.,1.);
+   float f=fract(a)-.5+sin(t*.9+i*.41+s+.3*sin(t*.23))*.35*(1.-u)*(1.-u)+(h1(i+s)-.5)*.3;
+   float wdt=.42*smoothstep(0.,.35,u);
+   float b=smoothstep(wdt,wdt-.12,abs(f))*step(tip,rho);
+   float v=mix(1.45,.05,pow(u,.6))*(.55+.45*hb)+.1*float(L);
+   v-=.25*smoothstep(.0,wdt,abs(f));          // darker blade edges, lighter midrib
+   val=mix(val,v,b);cov=max(cov,b);
+  }
+  return vec2(val,cov);
+ }
+ if(k==7){ // canopy: dark leaf clusters, a few backlit
+  vec2 P=q*3.+s;vec2 i=floor(P),f=fract(P);float cov=0.,val=-1.;
+  for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){vec2 g=vec2(x,y);
+   vec2 cell=i+g;
+   if(fbm(cell*.33+s)<.36)continue;                  // leaves only where twigs cluster
+   vec2 hh=h2(cell),h4=h2(cell+17.3);
+   vec2 r=rot(hh.x*6.28+sin(t*.6+hh.y*9.)*.12)*(f-g-hh);
+   float len=.32+.38*h4.x;
+   float lx=r.x/len;
+   if(abs(lx)>1.)continue;
+   float lobe=1.+.3*sin(lx*8.+h4.y*6.)*step(.55,h4.y);
+   float wid=.3*len*(1.-lx*lx)*lobe-.012*abs(sin(lx*38.));
+   float leaf=smoothstep(.012,-.012,abs(r.y)-wid);
+   leaf*=1.-step(.82,h4.x)*smoothstep(.07,.05,length(r-vec2(.15*len,.4*wid)));  // insect bite
+   float vein=max(smoothstep(.01,0.,abs(r.y)),smoothstep(.007,0.,abs(fract(lx*3.+abs(r.y)/len*2.5)-.5)-.47)*.8);
+   float back=step(.68,hh.y);
+   float v=back>.5?1.+.85*(1.-vein*.7)*(1.-.5*abs(lx)):-1.+.35*(1.-abs(r.y)/max(wid,.01))*.5;
+   if(leaf>.5)val=v;cov=max(cov,leaf);}
+  return vec2(val,cov);
+ }
+ if(k==8){ // boughs as silhouettes
+  float n=ridged(vec2(w.x*.6,w.y*.8)+s);
+  float br=smoothstep(.74,.8,n);
+  return vec2(-1.+.15*fbm(q*20.),br);
+ }
+ if(k==9){ // fern fronds with tapered leaflets
+  vec2 P=q*1.5+s;vec2 i=floor(P),f=fract(P);float cov=0.,val=0.;
+  for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){vec2 g=vec2(x,y);vec2 hh=h2(i+g+3.);
+   vec2 r=rot(hh.x*6.28+sin(t*.4+hh.y*5.)*.1)*(f-g-hh);
+   r.y+=.3*r.x*r.x;
+   float x01=r.x/.75;
+   if(abs(x01)>1.)continue;
+   float span=.34*(1.-x01*x01)*(.6+.4*hh.y);
+   float ay=abs(r.y);
+   float d=1./20.;
+   float sx=(fract((r.x+ay*.55)/d)-.5)*d;
+   float hw=d*.48*pow(max(1.-ay/max(span,.001),0.),.6);
+   float pin=smoothstep(hw,hw-.004,abs(sx))*step(ay,span);
+   float rach=smoothstep(.01,0.,ay)*step(abs(x01),.98);
+   float c=max(rach,pin);
+   float back=step(.6,hh.y);
+   float v=back>.5?1.+.6*(1.-ay/max(span,.01)):.25+.5*hh.y+.3*(1.-ay/max(span,.01));
+   if(c>.5)val=v;cov=max(cov,c);}
+  return vec2(val,cov);
+ }
+ if(k==10){ // hollow trunk: bark furrows run down the tunnel, moss in the cracks, lichen on the plates
+  float bark=ridged3(vec3(dir*9.,lr*.45+s));
+  float moss=smoothstep(.5,.58,fbm3(vec3(dir*4.,lr*1.2+s+3.)))*(1.-smoothstep(.3,.55,bark));
+  float lich=smoothstep(.64,.68,fbm3(vec3(dir*16.,lr*3.+s+8.)))*step(.45,bark);
+  float v=.04+.3*bark;
+  v=mix(v,.75+.25*vn(q*40.),moss);
+  v=mix(v,1.25,lich);
+  return vec2(v,1.);
+ }
+ if(k==11){ // moss cushions
+  float c=fbm(w*3.+s);
+  float cush=smoothstep(.45,.55,c);
+  float st=vn(q*60.+s);
+  return vec2(clamp(c*1.3-.2+st*.25,0.,1.),cush*(.7+.3*st));
+ }
+ if(k==13){ // wildflowers: small irregular heads, foreshortened, ragged petals
+  vec2 P=q*4.+s;vec2 i=floor(P),f=fract(P);float cov=0.,val=0.;
+  for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){vec2 g=vec2(x,y);vec2 cell=i+g;
+   vec2 hh=h2(cell+5.);if(hh.x<.5)continue;
+   vec2 h4=h2(cell+11.);
+   vec2 r=rot(h4.x*6.28+sin(t*.7+hh.y*7.)*.08)*(f-g-hh);
+   r.y*=1.+h4.y*1.4;
+   float rad=.15+.15*h4.x;
+   float ang=atan(r.y,r.x),rr=length(r);
+   float np=floor(5.+h4.y*9.);
+   float pet=abs(sin(ang*np*.5));
+   float plen=rad*(.3+.7*sqrt(pet))*(.8+.35*vn(vec2(ang*5.,cell.x*3.1)));
+   float petal=smoothstep(plen,plen-.012,rr);
+   float disc=smoothstep(rad*.3,rad*.26,rr);
+   float v=.72+.28*(rr/max(plen,.01))-.12*smoothstep(.15,0.,pet);
+   v=mix(v,1.25+.3*vn(r*80.),disc);
+   if(petal>.5){val=v;}cov=max(cov,petal);}
+  return vec2(val,cov);
+ }
+ if(k==14){ // poppy petals: big, crinkled, translucent, dark blotch at the base
+  vec2 P=q*1.1+s;vec2 i=floor(P),f=fract(P);float cov=0.,val=0.;
+  for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){vec2 g=vec2(x,y);vec2 cell=i+g;vec2 hh=h2(cell+2.),h4=h2(cell+9.);
+   vec2 r=rot(hh.x*6.28+sin(t*.3+h4.x*6.)*.1)*(f-g-hh+vec2(.25,0.));
+   float rr=length(r),a=atan(r.y,r.x);
+   if(abs(a)>1.1)continue;
+   float edge=(.55+.15*h4.y)*(1.+.07*sin(a*9.+h4.x*20.)+.1*(vn(vec2(a*6.,cell.y))-.5))*smoothstep(1.15,.75,abs(a));
+   float pm=smoothstep(edge,edge-.015,rr);
+   float crink=ridged(vec2(rr*2.5,a*7.)+cell*3.1);
+   float v=1.+.55*(rr/max(edge,.01))-.45*crink;
+   v=mix(v,-.6,smoothstep(.15,.1,rr));
+   if(pm>.5){val=v;}cov=max(cov,pm*.92);}
+  return vec2(val,cov);
+ }
+ if(k==15){ // stamens: filaments reaching inward, pollen-heavy anthers at the tips
+  float ang=atan(q.y,q.x);float cov=0.,val=0.;
+  for(int L=0;L<2;L++){
+   float n=float(70+L*41);
+   float a=ang/6.2831853*n+float(L)*.5;
+   float i=floor(a);float hb=h1(i*1.7+s+float(L)*3.);
+   float tip=.5+hb*1.3, root=tip+2.;
+   float u=clamp((rho-tip)/(root-tip),0.,1.);
+   float f=fract(a)-.5+sin(t*.7+i*.3)*.15*(1.-u)+(hb-.5)*.3;
+   float fil=smoothstep(.09,.04,abs(f))*step(tip,rho);
+   float anth=smoothstep(.42,.3,length(vec2(f*1.1,(rho-tip)*n/6.2831853/max(rho,.3)*.9)));
+   float m=max(fil,anth);
+   float v=anth>.5?1.2+.3*hb:.45+.3*u;
+   if(m>.5)val=v;cov=max(cov,m);
+  }
+  return vec2(val,cov);
+ }
+ if(k==16){ // the throat of an iris: petal walls with fine veins and a yellow nectar guide
+  float ang=atan(q.y,q.x);
+  float nP=3.;
+  float pa=ang/6.2831853*nP+s;
+  float fa=fract(pa)-.5;
+  float crease=smoothstep(.43,.5,abs(fa));
+  float wob=.15*(vn(vec2(lr*2.,floor(pa)))-.5);
+  float vein=smoothstep(.55,1.,abs(sin((fa+wob)*3.14159*22.)));
+  float guide=smoothstep(1.3,.3,rho-.6)*smoothstep(.32,.05,abs(fa));
+  float outer=3.2+.5*fbm(dir*3.+s)+.3*sin(fa*12.);
+  float v=.15+.6*smoothstep(.3,3.,rho)-.25*vein-.2*crease;
+  v=mix(v,1.15+.25*(1.-vein),guide*(1.-vein*.6));
+  float cov=smoothstep(outer,outer-.05,rho);
+  return vec2(v,cov);
+ }
+ if(k==17){ // bluebonnet spikes: stacked florets, white tips, dark stems
+  float ang=atan(q.y,q.x);float cov=0.,val=0.;
+  for(int L=0;L<2;L++){
+   float n=float(34+L*21);
+   float a=ang/6.2831853*n+float(L)*.43;
+   float i=floor(a);float hb=h1(i*2.3+s+float(L)*5.);
+   float tip=.5+hb*1.1+float(L)*.25, root=tip+2.2;
+   float u=clamp((rho-tip)/(root-tip),0.,1.);
+   float f=fract(a)-.5+sin(t*.8+i*.37)*.22*(1.-u)*(1.-u)+(hb-.5)*.25;
+   float wdt=.36*smoothstep(0.,.3,u);
+   float fl=fract(rho*13.+hb*7.)-.5;
+   float floret=smoothstep(.5,.38,length(vec2(f/max(wdt,.02),fl*1.4)));
+   float stem=smoothstep(.07,.03,abs(f))*step(tip,rho);
+   float m=max(floret*step(tip,rho)*step(u,.72),stem);
+   float v=floret>.5?(u<.16?1.35:.15+.75*(1.-fl-.5)*(.5+.5*hb)):-.7;
+   if(m>.5)val=v;cov=max(cov,m);
+  }
+  return vec2(val,cov);
+ }
+ // k==12: tree-ring slice with radial checks and a bark edge
+ float rf=rho*6.+1.6*fbm(q*.7+s);
+ float ring=fract(rf);
+ float late=smoothstep(.78,.95,ring)*(1.-smoothstep(.95,1.,ring));
+ float outer=2.6+.6*fbm(dir*2.+s);
+ float crack=1.-smoothstep(.0,.012,abs(vn3(vec3(dir*5.,s))-.5)-.004*rho);
+ crack*=smoothstep(.7,1.8,rho);
+ float barkband=smoothstep(outer-.35,outer-.3,rho);
+ float v=.18+.22*ring-.16*late;
+ v=mix(v,.03+.1*ridged3(vec3(dir*30.,s)),barkband);
+ float cov=(1.-crack)*(1.-smoothstep(outer,outer+.03,rho));
+ return vec2(v,cov);
+}
+
+void main(){
+ float asp=uRes.x/uRes.y;
+ vec2 p=(vUv-.5)*vec2(asp,1.)*2.;
+ float t=uTime;
+ int KA[12]=int[12](1,2,3,4,6,7,9,10,6,14,16,17);
+ int KB[12]=int[12](0,0,0,5,11,8,11,12,13,15,15,17);
+ float PB[12]=float[12](.45,.45,.45,.45,.3,.3,.35,.35,.55,.3,.3,0.);
+ int kA=KA[uLook],kB=KB[uLook];
+
+ vec3 sky=uPal[0]+uPal[3]*uSky*exp(-length(p)*uFall);
+ vec3 col=sky;
+ vec3 fog=mix(uPal[0],uPal[3],min(uSky*.55,.8));
+
+ float ph=.11*t+.07*sin(.37*t);
+ const int N=7;
+ for(int j=N-1;j>=0;j--){
+  float d=(float(j)+1.-fract(ph))/float(N);
+  float id=float(j)+floor(ph);
+  float s=h1(id)*91.;
+  vec2 q=p*d*6.;
+  q+=(vec2(h1(id+.3),h1(id+.7))-.5)*.5;
+  q=rot(s+t*.04*(h1(id+.9)-.5))*q;
+  float rho=length(q);
+  float R=.5+.35*fbm(normalize(q)*1.4+s);
+  float hole=smoothstep(R,R+.05,rho);
+  int k=h1(id+.5)<1.-PB[uLook]?kA:kB;
+  vec2 pr=process(k,q,s,t);
+  // growth spreads outward from the rim as the layer approaches
+  float g=smoothstep(1.,.45,d);
+  float front=g*4.2-.2;
+  float grow=smoothstep(front,front-.35,(rho-R)+.9*fbm(q*1.2+s*2.));
+  float a=pr.y*hole*grow*smoothstep(1.,.8,d)*smoothstep(.01,.1,d);
+  // relief, lit from the light at the end of the tunnel
+  float hgt=clamp(pr.x,-1.,1.5)*pr.y;
+  vec2 dd=vec2(dFdx(hgt),dFdy(hgt));
+  vec3 n=normalize(vec3(-dd*uBump,1.));
+  vec3 L=normalize(vec3(-p*.8,.6));
+  float sh=.5+.75*max(dot(n,L),0.);
+  float v=pr.x;
+  vec3 lc;
+  if(v<0.) lc=mix(uPal[0]*.25,uPal[1]*.35,v+1.);
+  else if(v>1.) lc=mix(uPal[2],uPal[3],clamp(v-1.,0.,1.))*1.15;
+  else lc=mix(uPal[1],uPal[2],v)*sh;
+  lc*=1.+.14*(vec3(h1(id+1.1),h1(id+2.2),h1(id+3.3))-.5);
+  float rim=exp(-(rho-R)*5.)*hole;
+  lc+=uPal[3]*rim*.3*(1.-d);
+  lc=mix(lc,fog,d*.6);
+  col=mix(col,lc,clamp(a,0.,1.));
+ }
+
+ vec2 c=vUv-.5;
+ vec2 fu=.5+c*.972+.0025*vec2(fbm(vUv*3.+t*.1)-.5,fbm(vUv*3.+9.-t*.1)-.5);
+ vec3 prev=texture(uPrev,fu).rgb*.9;
+ col=mix(col,max(col,prev),uFb);
+ o=vec4(col,1.);
+}`;
+
+const OUT=`#version 300 es
+precision highp float;uniform sampler2D uTex;uniform float uTime,uRay;uniform vec3 uLight;in vec2 vUv;out vec4 o;
+float h(vec2 p){return fract(sin(dot(p,vec2(12.9898,78.233)))*43758.5453);}
+void main(){vec3 c=texture(uTex,vUv).rgb;
+ // light shafts streaming out of the portal
+ vec2 dir=vec2(.5)-vUv;vec3 acc=vec3(0);float w=1.;
+ float j=h(gl_FragCoord.xy+uTime)*.5;
+ for(int i=0;i<20;i++){vec3 s=texture(uTex,vUv+dir*(float(i)+j)/20.*.5).rgb;
+  float l=max(dot(s,vec3(.3,.55,.15))-.42,0.);acc+=uLight*l*w;w*=.92;}
+ c+=acc*uRay*.12;
+ c=c*1.12/(1.+c*.22);                       // soft shoulder
+ c=mix(c,c*c*(3.-2.*c),.25);                 // a little film contrast
+ c+=(h(gl_FragCoord.xy+fract(uTime)*97.)-.5)*.07;
+ vec2 v=vUv-.5;c*=1.-dot(v,v)*.9;
+ o=vec4(c,1.);}`;
+
+const PALS=[
+ [[4,18,26],[29,111,138],[191,232,239],[255,106,61]],
+ [[20,17,11],[155,181,31],[209,84,28],[242,227,176]],
+ [[7,6,5],[122,42,26],[233,220,192],[227,154,36]],
+ [[2,10,44],[31,69,255],[200,247,255],[255,92,122]],
+ [[11,20,8],[47,107,31],[216,210,106],[255,179,71]],
+ [[10,26,16],[18,48,26],[184,224,74],[255,241,184]],
+ [[5,13,12],[15,77,58],[111,208,140],[232,240,200]],
+ [[12,8,5],[58,36,20],[143,179,57],[232,217,168]],
+ [[14,22,10],[52,104,34],[246,238,214],[255,190,60]],
+ [[18,4,8],[110,10,16],[255,62,30],[255,196,140]],
+ [[10,4,20],[59,26,120],[190,160,255],[255,210,63]],
+ [[5,12,30],[24,50,170],[120,150,255],[245,241,228]],
+].map(p=>p.flat().map(v=>v/255));
+const PAR=[ // sky glow, glow falloff, feedback, relief, light shafts
+ [.25,3.5,.65,9,.35],[.25,3.5,.6,9,.3],[.3,3.5,.6,8,.35],[.25,3.5,.65,7,.4],
+ [.7,2.2,.3,8,.8],[1.15,1.1,.3,6,1.3],[.45,2.6,.5,8,.7],[.3,3.,.45,10,.45],
+ [.7,2.2,.35,8,.9],[.6,2.4,.4,6,.8],[.4,3.,.45,9,.5],[.6,2.4,.35,8,.8]];
+
+function sh(gl,type,src){const s=gl.createShader(type);gl.shaderSource(s,src);gl.compileShader(s);
+ if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))console.error(gl.getShaderInfoLog(s));return s;}
+function prog(gl,fs){const p=gl.createProgram();gl.attachShader(p,sh(gl,gl.VERTEX_SHADER,VS));gl.attachShader(p,sh(gl,gl.FRAGMENT_SHADER,fs));
+ gl.bindAttribLocation(p,0,'a');gl.linkProgram(p);if(!gl.getProgramParameter(p,gl.LINK_STATUS))console.error(gl.getProgramInfoLog(p));return p;}
+
+document.querySelectorAll('canvas[data-look]').forEach(cv=>{
+ const look=+cv.dataset.look,gl=cv.getContext('webgl2');if(!gl)return;
+ const W=cv.width,H=cv.height;
+ const b=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,b);
+ gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),gl.STATIC_DRAW);
+ gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);
+ const sim=prog(gl,SIM),out=prog(gl,OUT);
+ const tex=[],fb=[];
+ for(let i=0;i<2;i++){const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);
+  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,W,H,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+  const f=gl.createFramebuffer();gl.bindFramebuffer(gl.FRAMEBUFFER,f);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,t,0);tex.push(t);fb.push(f);}
+ const U=(p,n)=>gl.getUniformLocation(p,n);
+ const t0=performance.now()-look*17000;let i=0;
+ function frame(){
+  const t=(performance.now()-t0)/1000;
+  gl.viewport(0,0,W,H);
+  gl.useProgram(sim);gl.bindFramebuffer(gl.FRAMEBUFFER,fb[1-i]);
+  gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,tex[i]);
+  gl.uniform1i(U(sim,'uPrev'),0);gl.uniform2f(U(sim,'uRes'),W,H);gl.uniform1f(U(sim,'uTime'),t);
+  gl.uniform1i(U(sim,'uLook'),look);gl.uniform3fv(U(sim,'uPal'),PALS[look]);const P=PAR[look];gl.uniform1f(U(sim,'uSky'),P[0]);gl.uniform1f(U(sim,'uFall'),P[1]);gl.uniform1f(U(sim,'uFb'),P[2]);gl.uniform1f(U(sim,'uBump'),P[3]);
+  gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+  i=1-i;
+  gl.useProgram(out);gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+  gl.bindTexture(gl.TEXTURE_2D,tex[i]);gl.uniform1i(U(out,'uTex'),0);gl.uniform1f(U(out,'uTime'),t);gl.uniform1f(U(out,'uRay'),PAR[look][4]);gl.uniform3fv(U(out,'uLight'),PALS[look].slice(9,12));
+  gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+  requestAnimationFrame(frame);
+ }
+ frame();
+ const go=e=>{e.stopPropagation();cv.requestFullscreen&&cv.requestFullscreen();};
+ cv.addEventListener('dblclick',go);
+ cv.parentElement.querySelector('.fs').addEventListener('click',go);
+});
+})();
+</script>
