@@ -68,14 +68,16 @@ static void music_eased(void)
 	og_flight f;
 	og_flight_init(&f, 0);
 	og_drive d0 = {1, 1, 0, 0}, d1 = {1, 1, 1, 0};
-	run(&f, 60, d0);
-	double p = f.phase, prev = 0;
+	run(&f, 59, d0);
+	double p = f.phase;
+	og_flight_step(&f, DT, &d0);
+	double prev = (f.phase - p) / DT; /* pre-push rate */
+	p = f.phase;
 	for (int i = 0; i < 120; i++) {
 		og_flight_step(&f, DT, &d1);
 		double rate = (f.phase - p) / DT;
 		p = f.phase;
-		if (prev > 0)
-			CHECK(rate <= prev * 1.05, "step %d jump %f -> %f", i, prev, rate);
+		CHECK(rate <= prev * 1.05, "step %d jump %f -> %f", i, prev, rate);
 		prev = rate;
 	}
 }
