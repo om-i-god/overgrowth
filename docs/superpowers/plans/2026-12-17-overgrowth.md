@@ -251,7 +251,7 @@ Cases (with assertions):
   - Through the whole transition, mean abs diff between consecutive frames stays < 0.03 (no hard cut).
   - `og_state` shows `look_old == look_new == 9` by 4.2 s after the change.
   - Snap at +1, +2 and +3 s.
-- `transition_spam`: 10 hotkey `next` presses 0.1 s apart. Consecutive-frame diff stays < 0.03 throughout, and the state settles on the 10th look within 8.2 s.
+- `transition_spam`: 10 hotkey `next` presses 0.1 s apart. Consecutive-frame diff stays < 0.03 throughout, and the state settles on the 10th look within the remaining transition time plus T plus 0.2 s (changes during a transition are deferred, latest wins).
 - `silent`: no audio source. `og_state.phase` strictly increases over 600 frames.
 - `audio`: `og_feed kick120`, music 100. Phase advance over 600 frames is ≥ 1.4× the silent run's, and the consecutive-frame diff stays < 0.03.
 - `resize`: switch `resolution` to 1080p. Within 2 frames, `obs_source_get_width` is 1920, and the next frame has no compile error and passes the luma check.
