@@ -40,6 +40,7 @@ function(og_test name)
 endfunction()
 
 og_test(looks)
+og_test(flight)
 
 # og_obs_module(<target> <data dir> <sources...>): an OBS plugin module linked against og_core.
 # macOS: <target>.plugin bundle with <data dir> in Contents/Resources. Windows: <target>.dll staged as
