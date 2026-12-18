@@ -2,8 +2,9 @@
 # contact.sh <snap dir> [out png] — a contact sheet of the host test's snaps (from Recur's tools/contact.sh).
 #
 # Tiles the 12 looks' snaps (<snap dir>/look_<id>.ppm, written by `og_host_test ... looks_render`) at
-# 320x180, 4 columns, each labelled with the look, then a row of the transition snaps (grass -> poppy at
-# +1, +2 and +3 s: transition_<n>s.ppm). Needs ffmpeg. Labels use ffmpeg's drawtext with a system font
+# 320x180, 4 columns, each labelled with the look (all at the default Detail, standard), then a row of the
+# transition snaps (grass -> poppy at +1, +2 and +3 s: transition_<n>s.ppm), then a row comparing standard
+# against full Detail for poppy and canopy (look_<id>_full.ppm) as 1:1 pixel crops, to judge the softness. Needs ffmpeg. Labels use ffmpeg's drawtext with a system font
 # when this ffmpeg has drawtext, otherwise a small built-in pixel font. The out png defaults to
 # <snap dir>/contact.png.
 #
@@ -103,7 +104,7 @@ label() {
 tile() {
 	if [ -f "$1" ]; then
 		set -- "$1" "$2" "$3" -i "$1"
-		base="[0]scale=${TW}:${TH}:flags=area,format=rgb24"
+		base="[0]${TILEVF:-scale=${TW}:${TH}:flags=area},format=rgb24"
 	else
 		echo "contact.sh: no $1, leaving its tile black" >&2
 		set -- "$1" "$2" "$3" -f lavfi -i "color=black:s=${TW}x${TH}"
@@ -131,6 +132,20 @@ for t in $TRANS; do
 	tile "$snaps/transition_${t}s.ppm" "grass > poppy +${t}s" "$tmp/t$(printf %03d $n).png"
 	n=$((n + 1))
 done
+# fill the transition row, then standard vs full detail
+while [ $((n % COLS)) -ne 0 ]; do
+	ffmpeg -loglevel error -y -f lavfi -i "color=black:s=${TW}x${TH}" -frames:v 1 "$tmp/t$(printf %03d $n).png"
+	n=$((n + 1))
+done
+# 1:1 pixel crops (a 320x180 window right of and below the centre) so the softness shows
+TILEVF="crop=${TW}:${TH}:(iw/2)+80:(ih/2)+40"
+for l in poppy canopy; do
+	tile "$snaps/look_$l.ppm" "$l standard 1-1" "$tmp/t$(printf %03d $n).png"
+	n=$((n + 1))
+	tile "$snaps/look_${l}_full.ppm" "$l full 1-1" "$tmp/t$(printf %03d $n).png"
+	n=$((n + 1))
+done
+TILEVF=""
 # fill the last row
 while [ $((n % COLS)) -ne 0 ]; do
 	ffmpeg -loglevel error -y -f lavfi -i "color=black:s=${TW}x${TH}" -frames:v 1 "$tmp/t$(printf %03d $n).png"

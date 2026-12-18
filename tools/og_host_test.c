@@ -25,7 +25,10 @@
 #define HOST_BASE_ALLOCS 2 /* bmem allocations libobs itself leaves after obs_shutdown in this harness */
 #define FIXED_DT "0.0166667"
 #define NLOOKS 12
-#define DIFF_MAX 0.03         /* consecutive-frame mean abs diff: no hard cut */
+/* no hard cut: during a change, the largest consecutive-frame diff stays within this factor of the largest
+ * steady step (40 steady frames, no audio, same detail) of the looks involved. A cut measures 0.1-0.3
+ * against steady steps of 0.02-0.04 (grain and the flight's own motion). */
+#define STEP_FACTOR 1.25
 #define LOOK_BUDGET_MS 8.0
 #define TRANS_BUDGET_MS 10.0
 
@@ -318,19 +321,19 @@ static void set_str(obs_source_t *s, const char *k, const char *v)
 }
 
 typedef struct {
-	int look_old, look_new, w, h;
+	int look_old, look_new, w, h, iw, ih;
 	double mix, phase;
 } og_state;
 
 static og_state get_state(obs_source_t *s)
 {
-	og_state r = {-1, -1, 0, 0, -1, -1};
+	og_state r = {-1, -1, 0, 0, 0, 0, -1, -1};
 	calldata_t cd = {0};
 	proc_handler_call(obs_source_get_proc_handler(s), "og_state", &cd);
 	const char *j = calldata_string(&cd, "json");
 	if (j)
-		sscanf(j, "{\"look_old\":%d,\"look_new\":%d,\"mix\":%lf,\"phase\":%lf,\"w\":%d,\"h\":%d}", &r.look_old,
-		       &r.look_new, &r.mix, &r.phase, &r.w, &r.h);
+		sscanf(j, "{\"look_old\":%d,\"look_new\":%d,\"mix\":%lf,\"phase\":%lf,\"w\":%d,\"h\":%d,\"iw\":%d,\"ih\":%d}",
+		       &r.look_old, &r.look_new, &r.mix, &r.phase, &r.w, &r.h, &r.iw, &r.ih);
 	calldata_free(&cd);
 	return r;
 }
@@ -384,6 +387,81 @@ static int luma_ok(const frame *f, double *m, double *sd)
 	return *m >= 0.04 && *m <= 0.85 && *sd > 0.05;
 }
 
+/* ------------------------------------------------------------------------------------------ steady steps */
+
+/* A look's steady step: the largest consecutive-frame diff over frames 201-240 of a fresh source at the
+ * default detail with no audio (no transition). looks_render fills these; steady_of measures on demand. */
+static double steady[NLOOKS] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
+
+/* runs a fresh source of look i for 240 frames; returns the steady step, keeps frames 200 and 240 */
+static double steady_run(int i, const char *detail, frame *f200, frame *f240)
+{
+	obs_data_t *x = NULL;
+	if (detail) {
+		x = obs_data_create();
+		obs_data_set_string(x, "detail", detail);
+	}
+	obs_source_t *s = make_source("og_look", LOOKS[i], x);
+	obs_data_release(x);
+	double maxstep = 0;
+	frame prev = {0};
+	for (int n = 1; n <= 240; n++) {
+		frame f = step(s, n >= 200, NULL);
+		if (n > 200) {
+			double d = frame_diff(&prev, &f);
+			diff_log(LOOKS[i], n, d, s, &prev, &f);
+			maxstep = d > maxstep ? d : maxstep;
+		}
+		frame_free(&prev);
+		if (n >= 200 && n < 240 && f.rgb) {
+			prev.w = f.w;
+			prev.h = f.h;
+			prev.rgb = malloc((size_t)f.w * f.h * 3);
+			memcpy(prev.rgb, f.rgb, (size_t)f.w * f.h * 3);
+		}
+		if (n == 200 && f200)
+			*f200 = f;
+		else if (n == 240 && f240)
+			*f240 = f;
+		else
+			frame_free(&f);
+	}
+	frame_free(&prev);
+	obs_source_release(s);
+	return maxstep;
+}
+
+static double steady_of(int i)
+{
+	if (steady[i] < 0)
+		steady[i] = steady_run(i, NULL, NULL, NULL);
+	return steady[i];
+}
+
+/* the largest steady step among the looks flagged in seen[] */
+static double steady_max(const int *seen, char *names, size_t nn)
+{
+	double m = 0;
+	names[0] = 0;
+	for (int i = 0; i < NLOOKS; i++)
+		if (seen[i]) {
+			double v = steady_of(i);
+			m = v > m ? v : m;
+			size_t l = strlen(names);
+			snprintf(names + l, nn - l, "%s%s %.4f", l ? ", " : "", LOOKS[i], v);
+		}
+	return m;
+}
+
+static void see_looks(obs_source_t *s, int *seen)
+{
+	og_state st = get_state(s);
+	if (st.look_old >= 0 && st.look_old < NLOOKS)
+		seen[st.look_old] = 1;
+	if (st.look_new >= 0 && st.look_new < NLOOKS)
+		seen[st.look_new] = 1;
+}
+
 /* ------------------------------------------------------------------------------------------ cases */
 
 static double look_rgb[NLOOKS][3];
@@ -394,34 +472,11 @@ static void case_looks_render(void)
 	const char *c = "looks_render";
 	obs_source_t *s = NULL;
 	frame f200 = {0}, f240 = {0};
-	printf("  look        luma    sd    diff200-240  max step  mean rgb\n");
+	printf("  look        luma    sd    diff200-240  max step  mean rgb   (detail standard)\n");
 	for (int i = 0; i < NLOOKS; i++) {
 		compile_failed = 0;
-		s = make_source("og_look", LOOKS[i], NULL);
-		double maxstep = 0; /* steady motion: the largest consecutive-frame diff over frames 200-240 */
-		frame prev = {0};
-		for (int n = 1; n <= 240; n++) {
-			frame f = step(s, n >= 200, NULL);
-			if (n > 200) {
-				double d = frame_diff(&prev, &f);
-				diff_log(LOOKS[i], n, d, s, &prev, &f);
-				maxstep = d > maxstep ? d : maxstep;
-			}
-			frame_free(&prev);
-			if (n == 200)
-				f200 = f;
-			else if (n == 240)
-				f240 = f;
-			if (n >= 200 && n < 240) {
-				prev.w = f.w;
-				prev.h = f.h;
-				prev.rgb = malloc((size_t)f.w * f.h * 3);
-				memcpy(prev.rgb, f.rgb, (size_t)f.w * f.h * 3);
-			}
-			if (n != 200 && n != 240)
-				frame_free(&f);
-		}
-		frame_free(&prev);
+		double maxstep = steady_run(i, NULL, &f200, &f240); /* steady motion, frames 200-240 */
+		steady[i] = maxstep;
 		if (compile_failed)
 			FAILF(c, "%s: %s", LOOKS[i], last_fail);
 		if (!f240.rgb || !f200.rgb)
@@ -442,8 +497,21 @@ static void case_looks_render(void)
 			FAILF(c, "%s: frames 200 and 240 differ by %.4f (want > 0.004)", LOOKS[i], d);
 		frame_free(&f200);
 		frame_free(&f240);
-		obs_source_release(s);
-		s = NULL;
+	}
+	/* full detail, for the contact sheet's softness comparison */
+	static const int FULL_SNAPS[] = {9, 5}; /* poppy, canopy */
+	for (int k = 0; k < 2; k++) {
+		int i = FULL_SNAPS[k];
+		double st = steady_run(i, "full", NULL, &f240);
+		double m = 0, sd = 0;
+		int ok = f240.rgb && luma_ok(&f240, &m, &sd);
+		char nm[64];
+		snprintf(nm, sizeof(nm), "look_%s_full", LOOKS[i]);
+		write_ppm(&f240, nm);
+		printf("  %-10s  full detail: luma %.3f sd %.3f, max step %.4f\n", LOOKS[i], m, sd, st);
+		if (!ok)
+			FAILF(c, "%s at full detail: frame 240 luma %.3f sd %.3f", LOOKS[i], m, sd);
+		frame_free(&f240);
 	}
 	looks_rendered = 1;
 	printf("PASS %s\n", c);
@@ -490,7 +558,7 @@ static void case_transition(void)
 	obs_data_release(x);
 	frame prev = run_frames(s, 120);
 	double maxd = 0, times[600];
-	int nt = 0, settled_at = -1;
+	int nt = 0, settled_at = -1, seen[NLOOKS] = {0};
 	set_str(s, "look", "poppy");
 	/* 4.2 s after the change, plus a few frames of the steady new look */
 	for (int n = 1; n <= 260; n++) {
@@ -509,6 +577,7 @@ static void case_transition(void)
 			write_ppm(&f, nm);
 		}
 		og_state st = get_state(s);
+		see_looks(s, seen);
 		if (settled_at < 0 && st.look_old == 9 && st.look_new == 9)
 			settled_at = n;
 		frame_free(&prev);
@@ -516,12 +585,14 @@ static void case_transition(void)
 	}
 	frame_free(&prev);
 	trans_median_ms = median(times, nt);
-	printf("  max consecutive diff %.4f, settled on poppy at +%.2f s, transition frame median %.2f ms\n", maxd,
-	       settled_at / 60.0, trans_median_ms);
+	char names[256];
+	double lim = STEP_FACTOR * steady_max(seen, names, sizeof(names));
+	printf("  max consecutive diff %.4f vs limit %.4f (%.2f x steady: %s)\n", maxd, lim, STEP_FACTOR, names);
+	printf("  settled on poppy at +%.2f s, transition frame median %.2f ms\n", settled_at / 60.0, trans_median_ms);
 	if (compile_failed)
 		FAILF(c, "%s", last_fail);
-	if (!(maxd < DIFF_MAX))
-		FAILF(c, "consecutive-frame diff reached %.4f (want < %.2f)", maxd, DIFF_MAX);
+	if (!(maxd <= lim))
+		FAILF(c, "consecutive-frame diff %.4f > %.4f (%.2f x the looks' steady step)", maxd, lim, STEP_FACTOR);
 	if (settled_at < 0 || settled_at > 252) /* 4.2 s = 252 ticks */
 		FAILF(c, "og_state not look_old == look_new == 9 by +4.2 s (settled at frame %d)", settled_at);
 	printf("PASS %s\n", c);
@@ -564,6 +635,8 @@ static void case_transition_spam(void)
 	obs_enum_hotkeys(hk_enum, NULL);
 	frame prev = run_frames(s, 60);
 	double maxd = 0;
+	int seen[NLOOKS] = {0};
+	see_looks(s, seen);
 	int target = (4 + 10) % NLOOKS; /* grass + 10 x next */
 	int settled_at = -1, n = 0;
 	/* settle bound after the 10th press: the rest of the first transition, then T for the deferred look */
@@ -578,6 +651,7 @@ static void case_transition_spam(void)
 			frame f = render(s, 1);
 			double d = frame_diff(&prev, &f);
 			diff_log("spam", p * 6 + k + 1, d, s, &prev, &f);
+			see_looks(s, seen);
 			if (d > maxd)
 				maxd = d;
 			frame_free(&prev);
@@ -595,18 +669,22 @@ static void case_transition_spam(void)
 		frame_free(&prev);
 		prev = f;
 		og_state st = get_state(s);
+		see_looks(s, seen);
 		if (settled_at < 0 && st.look_old == target && st.look_new == target)
 			settled_at = n;
 	}
 	{
 		obs_data_t *cur = obs_source_get_settings(s);
-		printf("  max consecutive diff %.4f, settled on %s %.2f s after the 10th press (bound %.2f s), "
-		       "look setting now '%s'\n",
-		       maxd, LOOKS[target], settled_at / 60.0, bound / 60.0, obs_data_get_string(cur, "look"));
+		char names[256];
+		double lim = STEP_FACTOR * steady_max(seen, names, sizeof(names));
+		printf("  max consecutive diff %.4f vs limit %.4f (%.2f x steady: %s)\n", maxd, lim, STEP_FACTOR, names);
+		printf("  settled on %s %.2f s after the 10th press (bound %.2f s), look setting now '%s'\n",
+		       LOOKS[target], settled_at / 60.0, bound / 60.0, obs_data_get_string(cur, "look"));
 		int wb = !strcmp(obs_data_get_string(cur, "look"), LOOKS[target]);
 		obs_data_release(cur);
-		if (!(maxd < DIFF_MAX))
-			FAILF(c, "consecutive-frame diff reached %.4f (want < %.2f)", maxd, DIFF_MAX);
+		if (!(maxd <= lim))
+			FAILF(c, "consecutive-frame diff %.4f > %.4f (%.2f x the looks' steady step)", maxd, lim,
+			      STEP_FACTOR);
 		if (settled_at < 0 || settled_at > bound)
 			FAILF(c, "not settled on %s within %.2f s of the 10th press (at %d frames)", LOOKS[target],
 			      bound / 60.0, settled_at);
@@ -676,12 +754,14 @@ static void case_audio(void)
 	if (silent_adv < 0)
 		silent_adv = phase_run(0, &sd, &nonincr);
 	double adv = phase_run(1, &maxd, &nonincr);
-	printf("  phase advance %.4f fed vs %.4f silent (x%.2f), max consecutive diff %.4f\n", adv, silent_adv,
-	       adv / silent_adv, maxd);
+	double lim = STEP_FACTOR * steady_of(8); /* meadow, audio off */
+	printf("  phase advance %.4f fed vs %.4f silent (x%.2f)\n", adv, silent_adv, adv / silent_adv);
+	printf("  max consecutive diff %.4f vs limit %.4f (%.2f x meadow's steady step %.4f, audio off)\n", maxd, lim,
+	       STEP_FACTOR, steady_of(8));
 	if (!(adv >= 1.4 * silent_adv))
 		FAILF(c, "phase advance x%.2f of silent (want >= 1.4)", adv / silent_adv);
-	if (!(maxd < DIFF_MAX))
-		FAILF(c, "consecutive-frame diff reached %.4f (want < %.2f)", maxd, DIFF_MAX);
+	if (!(maxd <= lim))
+		FAILF(c, "consecutive-frame diff %.4f > %.4f (%.2f x meadow's steady step)", maxd, lim, STEP_FACTOR);
 	printf("PASS %s\n", c);
 out:;
 }
@@ -713,6 +793,36 @@ static void case_resize(void)
 		FAILF(c, "1080p frame luma %.3f sd %.3f (want 0.04..0.85, sd > 0.05)", m, sd);
 	write_ppm(&f, "resize_1080p");
 	printf("  1920x1080 after %d frame(s); next frame luma %.3f sd %.3f\n", got, m, sd);
+	{
+		og_state st = get_state(s);
+		if (st.iw != 960 || st.ih != 540)
+			FAILF(c, "1080p standard detail renders %dx%d inside (want 960x540)", st.iw, st.ih);
+	}
+	/* detail changes: a fresh internal pair at the new size, still a healthy frame, no NaN */
+	static const struct {
+		const char *detail;
+		int iw, ih;
+	} DET[] = {{"full", 1920, 1080}, {"high", 1440, 810}, {"standard", 960, 540}};
+	for (int k = 0; k < 3; k++) {
+		set_str(s, "detail", DET[k].detail);
+		frame_free(&f);
+		wait_tick();
+		f = render_ex(s, 1, 1, NULL);
+		og_state st = get_state(s);
+		if (st.iw != DET[k].iw || st.ih != DET[k].ih)
+			FAILF(c, "detail %s renders %dx%d inside (want %dx%d)", DET[k].detail, st.iw, st.ih, DET[k].iw,
+			      DET[k].ih);
+		if (compile_failed)
+			FAILF(c, "%s", last_fail);
+		if (!f.rgb || f.w != 1920 || f.h != 1080)
+			FAILF(c, "detail %s: frame %dx%d not read back at 1920x1080", DET[k].detail, f.w, f.h);
+		if (f.nan)
+			FAILF(c, "detail %s: %d NaN/Inf channels", DET[k].detail, f.nan);
+		if (!luma_ok(&f, &m, &sd))
+			FAILF(c, "detail %s: first frame luma %.3f sd %.3f", DET[k].detail, m, sd);
+		printf("  detail %-8s -> %dx%d inside; first frame luma %.3f sd %.3f\n", DET[k].detail, st.iw, st.ih, m,
+		       sd);
+	}
 	printf("PASS %s\n", c);
 out:
 	frame_free(&f);
@@ -748,44 +858,40 @@ out:
 	obs_source_release(s);
 }
 
-static void case_budget(void)
+/* median draw + readback ms of frames 60-240 of look i at `detail` (best of up to `tries` sources) */
+static double budget_look(int i, const char *detail, int tries)
 {
-	const char *c = "budget";
-	if (getenv("OG_NO_BUDGET") && *getenv("OG_NO_BUDGET") && strcmp(getenv("OG_NO_BUDGET"), "0")) {
-		printf("SKIP %s (OG_NO_BUDGET)\n", c);
-		return;
-	}
-	int over = 0;
-	char why[512] = "";
-	printf("  look        median ms (frames 60-240, 720p, draw + readback)\n");
-	for (int i = 0; i < NLOOKS; i++) {
-		double best = 1e9;
-		for (int attempt = 0; attempt < 3 && best > LOOK_BUDGET_MS; attempt++) {
-			obs_source_t *s = make_source("og_budget", LOOKS[i], NULL);
-			double t[181];
-			int nt = 0;
-			for (int n = 1; n <= 240; n++) {
-				double ms = 0;
-				wait_tick();
-				frame f = render_ex(s, n >= 60, 0, &ms);
-				if (n >= 60)
-					t[nt++] = ms;
-				frame_free(&f);
-			}
-			obs_source_release(s);
-			double md = median(t, nt);
-			if (md < best)
-				best = md;
-		}
-		printf("  %-10s  %.2f%s\n", LOOKS[i], best, best > LOOK_BUDGET_MS ? "  OVER" : "");
-		if (best > LOOK_BUDGET_MS && !over++)
-			snprintf(why, sizeof(why), "%s median %.2f ms > %.1f", LOOKS[i], best, LOOK_BUDGET_MS);
-	}
-	/* a transition: grass -> poppy over 4 s, every transition frame timed */
 	double best = 1e9;
-	for (int attempt = 0; attempt < 3 && best > TRANS_BUDGET_MS; attempt++) {
+	for (int attempt = 0; attempt < tries && best > LOOK_BUDGET_MS; attempt++) {
+		obs_data_t *x = obs_data_create();
+		obs_data_set_string(x, "detail", detail);
+		obs_source_t *s = make_source("og_budget", LOOKS[i], x);
+		obs_data_release(x);
+		double t[181];
+		int nt = 0;
+		for (int n = 1; n <= 240; n++) {
+			double ms = 0;
+			wait_tick();
+			frame f = render_ex(s, n >= 60, 0, &ms);
+			if (n >= 60)
+				t[nt++] = ms;
+			frame_free(&f);
+		}
+		obs_source_release(s);
+		double md = median(t, nt);
+		best = md < best ? md : best;
+	}
+	return best;
+}
+
+/* median ms of the 240 frames of a 4 s grass -> poppy transition at `detail` */
+static double budget_transition(const char *detail, int tries)
+{
+	double best = 1e9;
+	for (int attempt = 0; attempt < tries && best > TRANS_BUDGET_MS; attempt++) {
 		obs_data_t *x = obs_data_create();
 		obs_data_set_double(x, "transition", 4.0);
+		obs_data_set_string(x, "detail", detail);
 		obs_source_t *s = make_source("og_budget_t", "grass", x);
 		obs_data_release(x);
 		frame f = run_frames(s, 60);
@@ -802,12 +908,33 @@ static void case_budget(void)
 		}
 		obs_source_release(s);
 		double md = median(t, nt);
-		if (md < best)
-			best = md;
+		best = md < best ? md : best;
 	}
-	printf("  transition  %.2f%s\n", best, best > TRANS_BUDGET_MS ? "  OVER" : "");
-	if (best > TRANS_BUDGET_MS && !over++)
-		snprintf(why, sizeof(why), "transition median %.2f ms > %.1f", best, TRANS_BUDGET_MS);
+	return best;
+}
+
+static void case_budget(void)
+{
+	const char *c = "budget";
+	if (getenv("OG_NO_BUDGET") && *getenv("OG_NO_BUDGET") && strcmp(getenv("OG_NO_BUDGET"), "0")) {
+		printf("SKIP %s (OG_NO_BUDGET)\n", c);
+		return;
+	}
+	int over = 0;
+	char why[512] = "";
+	printf("  median ms, frames 60-240, 720p output, draw + readback; budget is on standard, full is reference\n");
+	printf("  look        standard   full\n");
+	for (int i = 0; i < NLOOKS; i++) {
+		double st = budget_look(i, "standard", 3), fu = budget_look(i, "full", 1);
+		printf("  %-10s  %6.2f%s  %6.2f\n", LOOKS[i], st, st > LOOK_BUDGET_MS ? " OVER" : "     ", fu);
+		if (st > LOOK_BUDGET_MS && !over++)
+			snprintf(why, sizeof(why), "%s median %.2f ms > %.1f", LOOKS[i], st, LOOK_BUDGET_MS);
+	}
+	double st = budget_transition("standard", 3), fu = budget_transition("full", 1);
+	printf("  transition  %6.2f%s  %6.2f   (budget %.0f ms)\n", st, st > TRANS_BUDGET_MS ? " OVER" : "     ", fu,
+	       TRANS_BUDGET_MS);
+	if (st > TRANS_BUDGET_MS && !over++)
+		snprintf(why, sizeof(why), "transition median %.2f ms > %.1f", st, TRANS_BUDGET_MS);
 	if (over)
 		FAILF(c, "%s (%d over)", why, over);
 	printf("PASS %s\n", c);

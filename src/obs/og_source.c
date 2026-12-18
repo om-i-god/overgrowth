@@ -37,7 +37,8 @@ typedef struct og_params {
 	float speed;       /* 0.25..3 */
 	float music;       /* 0..1 */
 	int hold;
-	int w, h;
+	int w, h;   /* output size */
+	int iw, ih; /* internal size of the flight pass (detail) */
 } og_params;
 
 typedef struct og_source og_source;
@@ -57,11 +58,12 @@ struct og_source {
 	int want;      /* the look asked for (setting, hotkey or auto-cycle) */
 	int look_seen; /* the `look` setting last read: only a change of the setting moves `want` */
 	struct {
-		int look_old, look_new, w, h;
+		int look_old, look_new, w, h, iw, ih;
 		float mix;
 		double phase;
 	} pub;
 	volatile long width, height; /* get_width/get_height, any thread */
+	volatile long iwidth, iheight; /* the flight pass's internal size (detail), any thread */
 	volatile long clear_req;      /* show/activate: clear the feedback buffers if they went cold */
 	volatile long writeback_queued; /* a writeback of the `look` setting is queued on the UI thread */
 
@@ -195,6 +197,7 @@ static void og_defaults(obs_data_t *st)
 	obs_data_set_default_int(st, "music", 70);
 	obs_data_set_default_bool(st, "hold", false);
 	obs_data_set_default_string(st, "resolution", "720p");
+	obs_data_set_default_string(st, "detail", "standard");
 	og_listen_defaults(st);
 }
 
@@ -223,6 +226,11 @@ static obs_properties_t *og_properties(void *data)
 				    OBS_COMBO_FORMAT_STRING);
 	obs_property_list_add_string(p, "1280 x 720", "720p");
 	obs_property_list_add_string(p, "1920 x 1080", "1080p");
+	p = obs_properties_add_list(props, "detail", T_("Detail"), OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+	obs_property_list_add_string(p, T_("Detail.Standard"), "standard");
+	obs_property_list_add_string(p, T_("Detail.High"), "high");
+	obs_property_list_add_string(p, T_("Detail.Full"), "full");
+	obs_property_set_long_description(p, T_("Detail.Help"));
 	og_listen_properties(props);
 	return props;
 }
@@ -243,6 +251,12 @@ static void og_update(void *data, obs_data_t *st)
 	int hd = res && !strcmp(res, "1080p");
 	p.w = hd ? 1920 : 1280;
 	p.h = hd ? 1080 : 720;
+	/* detail: the flight pass renders at output height x 0.5 (standard), x 0.75 (high) or x 1 (full);
+	 * the output pass upsamples it (linear) and adds grain and vignette per output pixel */
+	const char *det = obs_data_get_string(st, "detail");
+	int num = det && !strcmp(det, "full") ? 4 : det && !strcmp(det, "high") ? 3 : 2;
+	p.iw = p.w * num / 4;
+	p.ih = p.h * num / 4;
 	if (!(p.transition >= 2.0f)) /* NaN */
 		p.transition = 4.0f;
 	if (!(p.speed >= 0.25f))
@@ -261,6 +275,8 @@ static void og_update(void *data, obs_data_t *st)
 	pthread_mutex_unlock(&f->mu);
 	os_atomic_set_long(&f->width, p.w);
 	os_atomic_set_long(&f->height, p.h);
+	os_atomic_set_long(&f->iwidth, p.iw);
+	os_atomic_set_long(&f->iheight, p.ih);
 	og_listen_settings(f->listen, st);
 }
 
@@ -313,13 +329,14 @@ static void og_proc_state(void *data, calldata_t *cd)
 {
 	og_source *f = data;
 	pthread_mutex_lock(&f->mu);
-	int lo = f->pub.look_old, ln = f->pub.look_new, w = f->pub.w, h = f->pub.h;
+	int lo = f->pub.look_old, ln = f->pub.look_new, w = f->pub.w, h = f->pub.h, iw = f->pub.iw, ih = f->pub.ih;
 	float mix = f->pub.mix;
 	double phase = f->pub.phase;
 	pthread_mutex_unlock(&f->mu);
 	struct dstr j = {0};
-	dstr_printf(&j, "{\"look_old\":%d,\"look_new\":%d,\"mix\":%.6f,\"phase\":%.9f,\"w\":%d,\"h\":%d}", lo, ln,
-		    (double)mix, phase, w, h);
+	dstr_printf(&j, "{\"look_old\":%d,\"look_new\":%d,\"mix\":%.6f,\"phase\":%.9f,\"w\":%d,\"h\":%d,"
+		    "\"iw\":%d,\"ih\":%d}",
+		    lo, ln, (double)mix, phase, w, h, iw, ih);
 	calldata_set_string(cd, "json", j.array);
 	dstr_free(&j);
 }
@@ -344,6 +361,8 @@ static void og_publish(og_source *f)
 	f->pub.phase = f->flight.phase;
 	f->pub.w = (int)os_atomic_load_long(&f->width);
 	f->pub.h = (int)os_atomic_load_long(&f->height);
+	f->pub.iw = (int)os_atomic_load_long(&f->iwidth);
+	f->pub.ih = (int)os_atomic_load_long(&f->iheight);
 	pthread_mutex_unlock(&f->mu);
 }
 
@@ -632,20 +651,23 @@ static void og_render(void *data, gs_effect_t *unused)
 		return; /* compile failed (logged at create): draw nothing */
 	/* the size get_width reports (set by update), so a resize never draws at the old size */
 	int w = (int)os_atomic_load_long(&f->width), h = (int)os_atomic_load_long(&f->height);
-	if (w <= 0 || h <= 0)
+	int iw = (int)os_atomic_load_long(&f->iwidth), ih = (int)os_atomic_load_long(&f->iheight);
+	if (w <= 0 || h <= 0 || iw <= 0 || ih <= 0)
 		return;
 
+	/* the feedback pair lives at the internal size: a resolution or detail change makes a fresh
+	 * (cleared) pair */
 	int force = 0;
-	if (!f->fb[0] || f->tw != w || f->th != h) {
+	if (!f->fb[0] || f->tw != iw || f->th != ih) {
 		os_atomic_set_long(&f->clear_req, 0);
-		if (!og_make_targets(f, w, h))
+		if (!og_make_targets(f, iw, ih))
 			return;
 		force = 1;
 	} else if (os_atomic_set_long(&f->clear_req, 0) && f->tick_seq - f->rendered_seq > 2) {
 		/* shown again after a while: the trails are stale. A warm buffer (a studio-mode transition
 		 * activating a source already drawn in preview) keeps its trails. */
-		og_clear_tr(f->fb[0], w, h);
-		og_clear_tr(f->fb[1], w, h);
+		og_clear_tr(f->fb[0], iw, ih);
+		og_clear_tr(f->fb[1], iw, ih);
 		force = 1;
 	}
 
@@ -662,11 +684,11 @@ static void og_render(void *data, gs_effect_t *unused)
 		gs_texrender_reset(tr);
 		gs_blend_state_push();
 		gs_enable_blending(false);
-		if (gs_texrender_begin(tr, (uint32_t)w, (uint32_t)h)) {
-			gs_ortho(0.0f, (float)w, 0.0f, (float)h, -100.0f, 100.0f);
-			og_set_flight_uniforms(f, &m, gs_texrender_get_texture(f->fb[f->fb_read]), w, h);
+		if (gs_texrender_begin(tr, (uint32_t)iw, (uint32_t)ih)) {
+			gs_ortho(0.0f, (float)iw, 0.0f, (float)ih, -100.0f, 100.0f);
+			og_set_flight_uniforms(f, &m, gs_texrender_get_texture(f->fb[f->fb_read]), iw, ih);
 			while (gs_effect_loop(f->flight_eff, "Draw"))
-				gs_draw_sprite(NULL, 0, (uint32_t)w, (uint32_t)h);
+				gs_draw_sprite(NULL, 0, (uint32_t)iw, (uint32_t)ih);
 			gs_texrender_end(tr);
 			f->fb_read = wr;
 		}
