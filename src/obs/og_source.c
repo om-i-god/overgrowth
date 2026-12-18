@@ -644,6 +644,7 @@ static void og_set_flight_uniforms(og_source *f, const og_mixed *m, gs_texture_t
 	set_f(e, "rimBoost", f->rim_boost);
 	set_f(e, "flash", f->flash);
 	set_i(e, "noEarlyOut", f->no_earlyout);
+	set_i(e, "nEvals", 2 * OG_NLAYERS); /* the process() loop bound: a uniform so fxc keeps it a loop */
 }
 
 static void og_set_output_uniforms(og_source *f, const og_mixed *m, gs_texture_t *image)

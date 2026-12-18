@@ -53,6 +53,7 @@ uniform float bump;    // relief
 uniform float rimBoost; // highs, 0..1
 uniform float flash;    // hit light, 0..1
 uniform int noEarlyOut; // 1: no early-outs (host test equivalence check; env OG_NO_EARLYOUT=1)
+uniform int nEvals;     // always 14 (7 layers x old/new look): the process() loop's bound, see PSFlight
 
 sampler_state ogSampler {
 	Filter    = Linear;
@@ -316,63 +317,87 @@ float2 process(int k,float2 q,float s,float t){
  return float2(v,cov);
 }
 
-// One layer of the mockup's j loop, composited over col. Ly = (d, seed_id, front, 0).
-// seed_id stands in for the mockup's id (= j + floor(ph)), wrapped on the CPU.
-float3 flight_layer(float4 Ly,float2 p,float3 col,float3 fog){
- float d=Ly.x;
- float id=Ly.y;
- float front=Ly.z;
- float s=h1(id)*91.;
- float2 q=p*d*6.;
- q+=(float2(h1(id+.3),h1(id+.7))-.5)*.5;
- q=rot(s+time*.04*(h1(id+.9)-.5),q);
- float rho=length(q);
+// One layer of the mockup's j loop, in three parts so the heavy process() code is emitted once:
+//  1. layer_geo (unrolled, 7 calls): the layer's frame, hole and growth mask, and the early-out bound.
+//  2. a runtime loop (PSFlight) over the 14 (layer, old/new look) process() evaluations. Its bound is the
+//     uniform nEvals (always 14), so fxc cannot unroll it (HLSL [loop] would reach GLSL verbatim): fxc
+//     otherwise inlines process() 14 times and takes minutes. No derivative is taken inside the loop.
+//  3. layer_shade (unrolled, 7 calls): the look front, palette, relief and compositing over col.
+// The arithmetic is the single-function version's, term for term. Ly = (d, seed_id, front, 0); seed_id
+// stands in for the mockup's id (= j + floor(ph)), wrapped on the CPU.
+struct LGeo {
+	float2 q;
+	float s;
+	float rho;
+	float R;
+	float hole;
+	float ab;
+	float d;
+	float id;
+	float front;
+	float on;  // 0: faded out (fade depends only on d, a uniform), the layer leaves col as it was
+	float run; // 1: the processes run here (not skipped by the early-out)
+};
+
+LGeo layer_geo(float4 Ly,float2 p){
+ LGeo g;
+ g.d=Ly.x;
+ g.id=Ly.y;
+ g.front=Ly.z;
+ g.s=h1(g.id)*91.;
+ float2 q=p*g.d*6.;
+ q+=(float2(h1(g.id+.3),h1(g.id+.7))-.5)*.5;
+ q=rot(g.s+time*.04*(h1(g.id+.9)-.5),q);
+ g.q=q;
+ g.rho=length(q);
+ g.R=0.;
+ g.hole=0.;
+ g.ab=0.;
+ g.on=0.;
+ g.run=0.;
  // early-outs (budget): the layer's alpha is a = pr.y*hole*grow*fade with pr.y <= 1, so where an upper
  // bound of a stays under .002 the layer cannot change the pixel and its processes are skipped.
  //  - fade ends: fade depends only on the layer's d (a uniform), so this return is uniform flow.
  //  - per pixel (hole, not grown yet): never a return. Every value whose derivative is taken (ab here,
- //    hgt below) is computed on every pixel and differentiated outside the branch; a skipped pixel has
- //    pr = 0, so a = 0 and the layer leaves col as it was. The bound adds the quad's derivatives, so a
- //    pixel only skips when its quad neighbours are near zero too (their relief cannot show).
- float fade=smoothstep(1.,.8,d)*smoothstep(.01,.1,d);
- if(noEarlyOut==0&&fade<.002) return col;
- float R=.5+.35*fbm(normalize(q)*1.4+s);
- float hole=smoothstep(R,R+.05,rho);
+ //    hgt in layer_shade) is computed on every pixel and differentiated outside any branch; a skipped
+ //    pixel has pr = 0, so a = 0 and the layer leaves col as it was. The bound adds the quad's
+ //    derivatives, so a pixel only skips when its quad neighbours are near zero too (their relief cannot show).
+ float fade=smoothstep(1.,.8,g.d)*smoothstep(.01,.1,g.d);
+ if(noEarlyOut==0&&fade<.002) return g;
+ g.on=1.;
+ g.R=.5+.35*fbm(normalize(q)*1.4+g.s);
+ g.hole=smoothstep(g.R,g.R+.05,g.rho);
  // growth spreads outward from the rim as the layer approaches
- float g=smoothstep(1.,.45,d);
- float gf=g*4.2-.2;
- float grow=smoothstep(gf,gf-.35,(rho-R)+.9*fbm(q*1.2+s*2.));
- float ab=hole*grow*fade;
- float abmax=ab+2.*(abs(ddx(ab))+abs(ddy(ab)));
- bool skip=noEarlyOut==0&&abmax<.002;
+ float gg=smoothstep(1.,.45,g.d);
+ float gf=gg*4.2-.2;
+ float grow=smoothstep(gf,gf-.35,(g.rho-g.R)+.9*fbm(q*1.2+g.s*2.));
+ g.ab=g.hole*grow*fade;
+ float abmax=g.ab+2.*(abs(ddx(g.ab))+abs(ddy(g.ab)));
+ g.run=(noEarlyOut==0&&abmax<.002)?0.:1.;
+ return g;
+}
+
+// prA / prB: process() of the old / new look (zero where it did not run)
+float3 layer_shade(LGeo g,float2 prA,float2 prB,float2 p,float3 col,float3 fog){
+ if(g.on<.5) return col; // uniform flow (see layer_geo)
  // old look outside the overgrowth front, new look inside it (front is uniform per layer)
- float2 prA=float2(0.,0.);
- float2 prB=float2(0.,0.);
  float m=0.;
- if(!skip){
- if(front<1.){
-  int kA=h1(id+.5)<1.-probB_a?procA_a:procB_a;
-  prA=process(kA,q,s,swayTime);
- }
- if(front>0.){
-  int kB=h1(id+.5)<1.-probB_b?procA_b:procB_b;
-  prB=process(kB,q,s,swayTime);
-  if(front>=1.) m=1.;
+ if(g.run>.5&&g.front>0.){
+  if(g.front>=1.) m=1.;
   else{
    // 5.5 (not the mockup's 4.2): at front -> 1, ff-.35 = 4.95 clears the grow mask's reach
    // (gf <= 4.0) plus the gap between the two noise fields (.9*fbm), so m is already 1 wherever
    // the layer shows: no pixel jumps when front hits 1
-   float ff=front*5.5-.2;
-   m=smoothstep(ff,ff-.35,(rho-R)+.9*fbm(q*1.2+s*2.+7.));
+   float ff=g.front*5.5-.2;
+   m=smoothstep(ff,ff-.35,(g.rho-g.R)+.9*fbm(g.q*1.2+g.s*2.+7.));
   }
- }
  }
  float2 pr=lerp(prA,prB,m);
  float3 pal0=lerp(palA0,palB0,m);
  float3 pal1=lerp(palA1,palB1,m);
  float3 pal2=lerp(palA2,palB2,m);
  float3 pal3=lerp(palA3,palB3,m);
- float a=pr.y*ab;
+ float a=pr.y*g.ab;
  // relief, lit from the light at the end of the tunnel
  float hgt=clamp(pr.x,-1.,1.5)*pr.y;
  float2 dd=float2(ddx(hgt),-ddy(hgt)); // ddy runs down the screen in OBS; the mockup's ran up
@@ -386,10 +411,10 @@ float3 flight_layer(float4 Ly,float2 p,float3 col,float3 fog){
  if(v<0.) lc=lerp(pal0*.25,pal1*.35,v+1.);
  else if(v>1.) lc=lerp(pal2,pal3,clamp(v-1.,0.,1.))*1.15;
  else lc=lerp(pal1,pal2,v)*sh;
- lc*=1.+.14*(float3(h1(id+1.1),h1(id+2.2),h1(id+3.3))-.5);
- float rim=exp(-(rho-R)*5.)*hole;
- lc+=pal3*rim*.3*(1.+1.5*rimBoost)*(1.-d);
- lc=lerp(lc,fog,d*.6);
+ lc*=1.+.14*(float3(h1(g.id+1.1),h1(g.id+2.2),h1(g.id+3.3))-.5);
+ float rim=exp(-(g.rho-g.R)*5.)*g.hole;
+ lc+=pal3*rim*.3*(1.+1.5*rimBoost)*(1.-g.d);
+ lc=lerp(lc,fog,g.d*.6);
  return lerp(col,lc,clamp(a,0.,1.));
 }
 
@@ -407,14 +432,52 @@ float4 PSFlight(VertData v_in) : TARGET
  float3 col=skyc;
  float3 fog=lerp(bg,light,min(sky*.55,.8));
 
+ LGeo G0=layer_geo(layer0,p);
+ LGeo G1=layer_geo(layer1,p);
+ LGeo G2=layer_geo(layer2,p);
+ LGeo G3=layer_geo(layer3,p);
+ LGeo G4=layer_geo(layer4,p);
+ LGeo G5=layer_geo(layer5,p);
+ LGeo G6=layer_geo(layer6,p);
+ // what the loop needs per layer, packed: (q, s, run); id and front come from the layer uniforms
+ float4 GQ[7];
+ GQ[0]=float4(G0.q,G0.s,G0.run);
+ GQ[1]=float4(G1.q,G1.s,G1.run);
+ GQ[2]=float4(G2.q,G2.s,G2.run);
+ GQ[3]=float4(G3.q,G3.s,G3.run);
+ GQ[4]=float4(G4.q,G4.s,G4.run);
+ GQ[5]=float4(G5.q,G5.s,G5.run);
+ GQ[6]=float4(G6.q,G6.s,G6.run);
+
+ // evaluation e = 2*layer + (0: old look, 1: new look)
+ float2 PR[14];
+ for(int e=0;e<nEvals;e++){
+  int j=e/2;
+  int nb=e-2*j;
+  float4 gq=GQ[j];
+  float4 Ly=j==0?layer0:j==1?layer1:j==2?layer2:j==3?layer3:j==4?layer4:j==5?layer5:layer6;
+  float2 r=float2(0.,0.);
+  if(gq.w>.5){
+   if(nb==0&&Ly.z<1.){
+    int kA=h1(Ly.y+.5)<1.-probB_a?procA_a:procB_a;
+    r=process(kA,gq.xy,gq.z,swayTime);
+   }
+   if(nb==1&&Ly.z>0.){
+    int kB=h1(Ly.y+.5)<1.-probB_b?procA_b:procB_b;
+    r=process(kB,gq.xy,gq.z,swayTime);
+   }
+  }
+  PR[e]=r;
+ }
+
  // far to near: back-to-front compositing (mockup: for j=N-1..0)
- col=flight_layer(layer6,p,col,fog);
- col=flight_layer(layer5,p,col,fog);
- col=flight_layer(layer4,p,col,fog);
- col=flight_layer(layer3,p,col,fog);
- col=flight_layer(layer2,p,col,fog);
- col=flight_layer(layer1,p,col,fog);
- col=flight_layer(layer0,p,col,fog);
+ col=layer_shade(G6,PR[12],PR[13],p,col,fog);
+ col=layer_shade(G5,PR[10],PR[11],p,col,fog);
+ col=layer_shade(G4,PR[8],PR[9],p,col,fog);
+ col=layer_shade(G3,PR[6],PR[7],p,col,fog);
+ col=layer_shade(G2,PR[4],PR[5],p,col,fog);
+ col=layer_shade(G1,PR[2],PR[3],p,col,fog);
+ col=layer_shade(G0,PR[0],PR[1],p,col,fog);
 
  float2 c=vUv-.5;
  float2 fu=.5+c*.972+.0025*float2(fbm(vUv*3.+t*.1)-.5,fbm(vUv*3.+9.-t*.1)-.5);

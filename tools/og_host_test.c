@@ -771,6 +771,27 @@ static void case_audio(void)
 out:;
 }
 
+/* compile (diagnostic, only when named): creates one source, which compiles both effects (the log prints
+ * "[overgrowth] compiled <file> in <ms> ms"), and draws a few frames. For a quick effect-compile check in CI. */
+static void case_compile(void)
+{
+	const char *c = "compile";
+	uint64_t t0 = os_gettime_ns();
+	obs_source_t *s = make_source("og_compile", "frost", NULL);
+	double create_ms = (os_gettime_ns() - t0) / 1e6;
+	frame f = run_frames(s, 3);
+	int ok = f.rgb != NULL && !compile_failed;
+	frame_free(&f);
+	obs_source_release(s);
+	printf("  source created in %.0f ms\n", create_ms);
+	if (!ok) {
+		printf("FAIL %s: %s\n", c, compile_failed ? last_fail : "no frame read back");
+		fails++;
+		return;
+	}
+	printf("PASS %s\n", c);
+}
+
 static void case_resize(void)
 {
 	const char *c = "resize";
@@ -1323,11 +1344,13 @@ int main(int argc, char **argv)
 		     {"hide_show", case_hide_show},
 		     {"budget", case_budget},
 		     {"long_run", case_long_run},
-		     {"sweep", case_sweep}};
+		     {"sweep", case_sweep},
+		     {"compile", case_compile}};
 	int ran = 0;
 	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
 		/* looks_distinct compares looks_render's frames */
-		if (!strcmp(cases[i].name, "sweep") && !(only && case_listed(only, "sweep")))
+		if ((!strcmp(cases[i].name, "sweep") || !strcmp(cases[i].name, "compile")) &&
+		    !(only && case_listed(only, cases[i].name)))
 			continue; /* diagnostic: only when named */
 		if (only && !case_listed(only, cases[i].name) &&
 		    !(!strcmp(cases[i].name, "looks_render") && case_listed(only, "looks_distinct")))
