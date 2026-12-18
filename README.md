@@ -90,7 +90,7 @@ It copies `overgrowth\` (the plugin and its effects) into
 build targets OBS 33.
 
 On Windows, Direct3D compiles Overgrowth's main shader the first time an Overgrowth source is created
-after installing or updating the plugin; OBS waits for it, which took about 8 s on a GitHub Actions
+after installing or updating the plugin; OBS waits for it, which took 8 to 11 s on a GitHub Actions
 Windows runner. OBS keeps the compiled shader in its shader cache, so later loads start at once.
 
 ## Building
