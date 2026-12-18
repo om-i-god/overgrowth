@@ -755,6 +755,7 @@ static void case_audio(void)
 	if (silent_adv < 0)
 		silent_adv = phase_run(0, &sd, &nonincr);
 	double adv = phase_run(1, &maxd, &nonincr);
+	/* thin margin (0.0286 vs 0.0294 when written): a change to the flash or the grain may trip this */
 	double lim = STEP_FACTOR * steady_of(8); /* meadow, audio off */
 	printf("  phase advance %.4f fed vs %.4f silent (x%.2f)\n", adv, silent_adv, adv / silent_adv);
 	printf("  max consecutive diff %.4f vs limit %.4f (%.2f x meadow's steady step %.4f, audio off)\n", maxd, lim,
@@ -1007,6 +1008,77 @@ out:
 	obs_source_release(s);
 }
 
+/* earlyout_equiv: the flight pass's early-outs must not change the picture. Each look's steady frame 240
+ * and a grass -> poppy frame at +2 s, rendered with early-outs and without (OG_NO_EARLYOUT=1 at create):
+ * max channel difference <= 2/255, mean <= 0.5/255. */
+static void og_setenv(const char *k, const char *v)
+{
+#ifdef _WIN32
+	_putenv_s(k, v);
+#else
+	setenv(k, v, 1);
+#endif
+}
+
+static frame equiv_frame(int look, int trans, int no_eo)
+{
+	og_setenv("OG_NO_EARLYOUT", no_eo ? "1" : "0");
+	obs_data_t *x = obs_data_create();
+	obs_data_set_double(x, "transition", 4.0);
+	obs_source_t *s = make_source("og_equiv", LOOKS[look], x);
+	obs_data_release(x);
+	og_setenv("OG_NO_EARLYOUT", "0");
+	frame f = run_frames(s, trans ? 120 : 240);
+	if (trans) {
+		frame_free(&f);
+		set_str(s, "look", "poppy");
+		f = run_frames(s, 120);
+	}
+	obs_source_release(s);
+	return f;
+}
+
+static void case_earlyout_equiv(void)
+{
+	const char *c = "earlyout_equiv";
+	frame a = {0}, b = {0};
+	double worst_mean = 0;
+	int worst_max = 0;
+	for (int i = 0; i <= NLOOKS; i++) {
+		int trans = i == NLOOKS;
+		int look = trans ? 4 : i; /* grass -> poppy at +2 s */
+		const char *name = trans ? "grass>poppy+2s" : LOOKS[i];
+		compile_failed = 0;
+		a = equiv_frame(look, trans, 0);
+		b = equiv_frame(look, trans, 1);
+		if (compile_failed)
+			FAILF(c, "%s", last_fail);
+		if (!a.rgb || !b.rgb || a.w != b.w || a.h != b.h)
+			FAILF(c, "%s: frames not read back", name);
+		long long sum = 0;
+		int mx = 0;
+		size_t n = (size_t)a.w * a.h * 3;
+		for (size_t k = 0; k < n; k++) {
+			int d = abs((int)a.rgb[k] - (int)b.rgb[k]);
+			sum += d;
+			mx = d > mx ? d : mx;
+		}
+		double mean = (double)sum / (double)n;
+		printf("  %-15s max %d/255  mean %.4f/255\n", name, mx, mean);
+		worst_mean = mean > worst_mean ? mean : worst_mean;
+		worst_max = mx > worst_max ? mx : worst_max;
+		if (mx > 2 || mean > 0.5)
+			FAILF(c, "%s: early-outs change the picture (max %d/255, mean %.4f/255; want <= 2, <= 0.5)", name,
+			      mx, mean);
+		frame_free(&a);
+		frame_free(&b);
+	}
+	printf("PASS %s (worst max %d/255, worst mean %.4f/255)\n", c, worst_max, worst_mean);
+out:
+	frame_free(&a);
+	frame_free(&b);
+}
+
 /* sweep (diagnostic, only when named): luma and sd every 30 frames of one look (OG_SWEEP_LOOK, default
  * roots) over OG_SWEEP_FRAMES (default 3600), with the kick pattern when OG_SWEEP_AUDIO=1, at OG_SWEEP_SPEED */
 static void case_sweep(void)
@@ -1122,6 +1194,7 @@ int main(int argc, char **argv)
 		void (*fn)(void);
 	} cases[] = {{"looks_render", case_looks_render},
 		     {"looks_distinct", case_looks_distinct},
+		     {"earlyout_equiv", case_earlyout_equiv},
 		     {"transition", case_transition},
 		     {"transition_spam", case_transition_spam},
 		     {"silent", case_silent},

@@ -51,6 +51,7 @@ uniform float fb;      // feedback amount
 uniform float bump;    // relief
 uniform float rimBoost; // highs, 0..1
 uniform float flash;    // hit light, 0..1
+uniform int noEarlyOut; // 1: no early-outs (host test equivalence check; env OG_NO_EARLYOUT=1)
 
 sampler_state ogSampler {
 	Filter    = Linear;
@@ -324,25 +325,28 @@ float3 flight_layer(float4 Ly,float2 p,float3 col,float3 fog){
  q=rot(s+time*.04*(h1(id+.9)-.5),q);
  float rho=length(q);
  // early-outs (budget): the layer's alpha is a = pr.y*hole*grow*fade with pr.y <= 1, so where an upper
- // bound of a stays under .002 the layer cannot change the pixel; skip its processes. The bound adds the
- // quad's derivatives so a pixel only skips when its quad neighbours (whose values feed ddx/ddy of the
- // relief below) are also near zero.
+ // bound of a stays under .002 the layer cannot change the pixel and its processes are skipped.
+ //  - fade ends: fade depends only on the layer's d (a uniform), so this return is uniform flow.
+ //  - per pixel (hole, not grown yet): never a return. Every value whose derivative is taken (ab here,
+ //    hgt below) is computed on every pixel and differentiated outside the branch; a skipped pixel has
+ //    pr = 0, so a = 0 and the layer leaves col as it was. The bound adds the quad's derivatives, so a
+ //    pixel only skips when its quad neighbours are near zero too (their relief cannot show).
  float fade=smoothstep(1.,.8,d)*smoothstep(.01,.1,d);
- if(fade<.002) return col;                       // fade ends: uniform across the layer
+ if(noEarlyOut==0&&fade<.002) return col;
  float R=.5+.35*fbm(normalize(q)*1.4+s);
  float hole=smoothstep(R,R+.05,rho);
- float hb=hole*fade;
- if(hb+2.*(abs(ddx(hb))+abs(ddy(hb)))<.002) return col;   // inside the hole
  // growth spreads outward from the rim as the layer approaches
  float g=smoothstep(1.,.45,d);
  float gf=g*4.2-.2;
  float grow=smoothstep(gf,gf-.35,(rho-R)+.9*fbm(q*1.2+s*2.));
- float ab=hb*grow;
- if(ab+2.*(abs(ddx(ab))+abs(ddy(ab)))<.002) return col;   // not grown yet
+ float ab=hole*grow*fade;
+ float abmax=ab+2.*(abs(ddx(ab))+abs(ddy(ab)));
+ bool skip=noEarlyOut==0&&abmax<.002;
  // old look outside the overgrowth front, new look inside it (front is uniform per layer)
  float2 prA=float2(0.,0.);
  float2 prB=float2(0.,0.);
  float m=0.;
+ if(!skip){
  if(front<1.){
   int kA=h1(id+.5)<1.-probB_a?procA_a:procB_a;
   prA=process(kA,q,s,swayTime);
@@ -359,12 +363,13 @@ float3 flight_layer(float4 Ly,float2 p,float3 col,float3 fog){
    m=smoothstep(ff,ff-.35,(rho-R)+.9*fbm(q*1.2+s*2.+7.));
   }
  }
+ }
  float2 pr=lerp(prA,prB,m);
  float3 pal0=lerp(palA0,palB0,m);
  float3 pal1=lerp(palA1,palB1,m);
  float3 pal2=lerp(palA2,palB2,m);
  float3 pal3=lerp(palA3,palB3,m);
- float a=pr.y*hole*grow*fade;
+ float a=pr.y*ab;
  // relief, lit from the light at the end of the tunnel
  float hgt=clamp(pr.x,-1.,1.5)*pr.y;
  float2 dd=float2(ddx(hgt),-ddy(hgt)); // ddy runs down the screen in OBS; the mockup's ran up

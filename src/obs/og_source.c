@@ -72,6 +72,7 @@ struct og_source {
 	/* graphics thread */
 	og_flight flight;
 	double forced_dt;
+	int no_earlyout; /* host tests: OG_NO_EARLYOUT=1 at create turns the flight pass's early-outs off */
 	float sway_time, flash, rim_boost;
 	double cycle_t; /* seconds since the last look change (auto-cycle) */
 	unsigned rng;
@@ -377,6 +378,8 @@ static void *og_create(obs_data_t *settings, obs_source_t *source)
 	const char *fdt = getenv("OG_FIXED_DT"); /* host tests: a fixed frame time for every tick */
 	f->forced_dt = fdt && *fdt ? atof(fdt) : 0.0;
 	f->forced_dt = f->forced_dt > 0.0 && f->forced_dt <= 1.0 ? f->forced_dt : 0.0;
+	const char *neo = getenv("OG_NO_EARLYOUT");
+	f->no_earlyout = neo && *neo && strcmp(neo, "0") != 0;
 	const char *seed = getenv("OG_SEED"); /* host tests: a reproducible auto-cycle sequence */
 	f->rng = seed && *seed ? ((unsigned)strtoul(seed, NULL, 10) | 1u)
 			       : ((unsigned)(os_gettime_ns() ^ ((uintptr_t)f >> 4)) | 1u);
@@ -637,6 +640,7 @@ static void og_set_flight_uniforms(og_source *f, const og_mixed *m, gs_texture_t
 	set_f(e, "bump", m->bump);
 	set_f(e, "rimBoost", f->rim_boost);
 	set_f(e, "flash", f->flash);
+	set_i(e, "noEarlyOut", f->no_earlyout);
 }
 
 static void og_set_output_uniforms(og_source *f, const og_mixed *m, gs_texture_t *image)
