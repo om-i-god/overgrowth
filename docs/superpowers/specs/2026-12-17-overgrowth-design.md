@@ -6,7 +6,7 @@ An OBS source that flies you forward, forever, through a portal made of nature. 
 
 ## Why
 
-The user plays live visuals at the **Little Joe and the Dead Boys album release, Lonesome Rose, San Antonio, 2027-01-15, 8 PM**, with MYPILOTIS and Heavy Love on the bill. They already have visuals for some Little Joe songs. Overgrowth covers **everything else: the MYPILOTIS and Heavy Love sets, plus any songs without material.** That means a range of clearly different looks that can carry a whole night, chosen per song or per set.
+The user plays live visuals at **a live album-release show**, on a bill of several bands. They already have visuals for some of the headliner's songs. Overgrowth covers **everything else: the other bands' sets, plus any songs without material.** That means a range of clearly different looks that can carry a whole night, chosen per song or per set.
 
 Understory (their nature plugin) was "a bit weak for this": it's CPU-drawn 2D illustration, with no depth, light or flight. Overgrowth must have **its own identity**. It isn't a Recur patch pack or an Understory fork.
 

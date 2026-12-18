@@ -24,6 +24,7 @@ typedef struct og_flight {
 	double change_phase;    /* phase at the last change */
 	float since_change, trans_dur;
 	float push_eased; /* private: one-pole eased push (tau 0.6 s) */
+	float music_gate; /* private: 1 music applies .. 0 held, eased with the same tau as push */
 	int pending;           /* a look asked for during a transition, -1 none: runs when it completes */
 	float pending_dur;     /* that request's transition time */
 } og_flight;

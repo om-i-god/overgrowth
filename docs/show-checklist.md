@@ -1,6 +1,6 @@
 # Overgrowth show checklist
 
-Run this on your own setup before show day (album release show, 2027-01-15). Tick as you go.
+Run this on your own setup before show day (a live album-release show). Tick as you go.
 
 ## Install and add the source
 

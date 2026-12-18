@@ -82,6 +82,32 @@ static void music_eased(void)
 	}
 }
 
+static void hold_eased(void)
+{
+	og_flight f;
+	og_flight_init(&f, 0);
+	og_drive on = {1, 0.7f, 1, 0}, hold = {1, 0.7f, 1, 1};
+	run(&f, 6 * 60, on); /* push saturated, music fully in */
+	double p = f.phase, prev = 0, rate = 0;
+	og_flight_step(&f, DT, &on);
+	prev = (f.phase - p) / DT;
+	p = f.phase;
+	for (int pass = 0; pass < 2; pass++) {
+		og_drive d = pass == 0 ? hold : on;
+		for (int i = 0; i < 180; i++) {
+			og_flight_step(&f, DT, &d);
+			rate = (f.phase - p) / DT;
+			p = f.phase;
+			/* swell moves the rate a little on its own: allow 5 % per step */
+			CHECK(rate <= prev * 1.05 && rate >= prev / 1.05, "pass %d step %d jump %f -> %f", pass, i, prev, rate);
+			prev = rate;
+		}
+		double swell = 1.0 + 0.236 * cos(0.37 * f.t);
+		double want = OG_BASE_RATE * swell * (pass == 0 ? 1.0 : 1.0 + 1.5 * 0.7);
+		CHECK(fabs(rate - want) < 0.03 * want, "pass %d converge %f vs %f", pass, rate, want);
+	}
+}
+
 static void transition_fronts(void)
 {
 	og_flight f;
@@ -249,6 +275,7 @@ int main(void)
 	silence_never_stops();
 	music_pushes();
 	music_eased();
+	hold_eased();
 	transition_fronts();
 	born_new();
 	rapid_changes_two_looks();

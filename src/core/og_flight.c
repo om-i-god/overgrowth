@@ -20,6 +20,7 @@ void og_flight_init(og_flight *f, int look)
 	f->trans_dur = 4.0f;
 	f->since_change = f->trans_dur;
 	f->push_eased = 0;
+	f->music_gate = 1.0f;
 	f->pending = -1;
 	f->pending_dur = 4.0f;
 }
@@ -66,10 +67,11 @@ void og_flight_step(og_flight *f, float dt, const og_drive *in)
 	dt = clampf(dt, 0.0f, 0.1f);
 	float a = 1.0f - expf(-dt / PUSH_TAU);
 	f->push_eased += (clampf(in->push, 0.0f, 1.0f) - f->push_eased) * a;
+	f->music_gate += ((in->hold ? 0.0f : 1.0f) - f->music_gate) * a; /* Hold eases, never steps */
 	float speed = clampf(in->speed, 0.25f, 3.0f);
 	float music = clampf(in->music, 0.0f, 1.0f);
 	float swell = 1.0f + 0.236f * cosf(0.37f * (float)f->t);
-	float rate = OG_BASE_RATE * speed * swell * (in->hold ? 1.0f : 1.0f + 1.5f * music * f->push_eased);
+	float rate = OG_BASE_RATE * speed * swell * (1.0f + 1.5f * music * f->push_eased * f->music_gate);
 	f->phase += (double)rate * dt;
 	f->t += dt;
 	if (og_flight_transitioning(f)) {
