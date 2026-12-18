@@ -1,0 +1,973 @@
+/* og_host_test — loads overgrowth.plugin into the real libobs (throwaway config, 1280x720 canvas, OpenGL)
+ * and checks the source frame by frame. Skeleton from Recur's tools/recur_host_test.c.
+ *
+ *   og_host_test <overgrowth.plugin|dll> <out_dir> [case[,case...]]
+ *
+ * Prints `PASS <case>` or `FAIL <case>: why` per case and exits non-zero on any FAIL. Every source runs
+ * with OG_FIXED_DT=0.0166667 (one fixed step per OBS tick). The harness waits for each OBS tick before it
+ * draws, so consecutive frames are consecutive steps. OG_NO_BUDGET=1 skips `budget`. Snaps (.ppm) go to
+ * <out_dir> for tools/contact.sh. */
+#include <obs.h>
+#include <obs-module.h>
+#include <graphics/graphics.h>
+#include <util/platform.h>
+#include <util/threading.h>
+#include <util/bmem.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdarg.h>
+#include <math.h>
+
+#define OBS_APP "/Applications/OBS.app/Contents"
+#define CANVAS_W 1280
+#define CANVAS_H 720
+#define HOST_BASE_ALLOCS 2 /* bmem allocations libobs itself leaves after obs_shutdown in this harness */
+#define FIXED_DT "0.0166667"
+#define NLOOKS 12
+#define DIFF_MAX 0.03         /* consecutive-frame mean abs diff: no hard cut */
+#define LOOK_BUDGET_MS 8.0
+#define TRANS_BUDGET_MS 10.0
+
+static const char *const LOOKS[NLOOKS] = {"frost", "lichen", "roots", "tide", "grass", "canopy",
+					  "fern", "oldgrowth", "meadow", "poppy", "iris", "bluebonnet"};
+
+static const char *out_dir;
+static int compile_failed;
+static char last_fail[4096];
+static int fails;
+
+static void log_handler(int lvl, const char *fmt, va_list args, void *p)
+{
+	(void)p;
+	char buf[8192];
+	vsnprintf(buf, sizeof(buf), fmt, args);
+	if (strstr(buf, "[overgrowth] compile failed")) {
+		compile_failed = 1;
+		snprintf(last_fail, sizeof(last_fail), "%s", buf);
+	}
+	if (lvl <= LOG_WARNING || getenv("OG_VERBOSE"))
+		printf("%s\n", buf);
+}
+
+/* ------------------------------------------------------------------------------------------ UI thread */
+
+/* The harness's UI thread is main: a task queued from another thread (the source's look writeback)
+ * waits here and runs between frames, like OBS's Qt handler. */
+typedef struct {
+	obs_task_t task;
+	void *param;
+} ui_task;
+static pthread_mutex_t ui_mutex;
+static ui_task ui_q[4096];
+static int ui_n;
+static pthread_t ui_thread;
+
+static void ui_handler(obs_task_t task, void *param, bool wait)
+{
+	if (wait || pthread_equal(pthread_self(), ui_thread)) {
+		task(param);
+		return;
+	}
+	pthread_mutex_lock(&ui_mutex);
+	if (ui_n < (int)(sizeof(ui_q) / sizeof(ui_q[0])))
+		ui_q[ui_n++] = (ui_task){task, param};
+	else
+		printf("UI task queue full; task dropped\n");
+	pthread_mutex_unlock(&ui_mutex);
+}
+
+static void ui_drain(void)
+{
+	for (;;) {
+		ui_task t[64];
+		pthread_mutex_lock(&ui_mutex);
+		int n = ui_n < 64 ? ui_n : 64;
+		memcpy(t, ui_q, sizeof(ui_task) * (size_t)n);
+		memmove(ui_q, ui_q + n, sizeof(ui_task) * (size_t)(ui_n - n));
+		ui_n -= n;
+		pthread_mutex_unlock(&ui_mutex);
+		if (!n)
+			return;
+		for (int i = 0; i < n; i++)
+			t[i].task(t[i].param);
+	}
+}
+
+/* ------------------------------------------------------------------------------------------ frames */
+
+typedef struct {
+	int w, h;
+	uint8_t *rgb; /* w*h*3, NULL when not read back */
+	int nan;      /* float readback only: NaN/Inf pixels */
+} frame;
+
+static void frame_free(frame *f)
+{
+	free(f->rgb);
+	f->rgb = NULL;
+}
+
+/* Draws the source once at its own size into a fresh target. keep: read it back (8-bit, or 32-bit float
+ * with `fp`, counting NaN/Inf). ms: wall time of the draw plus the readback map (CPU + GPU flush). */
+static frame render_ex(obs_source_t *s, int keep, int fp, double *ms)
+{
+	frame fr = {0};
+	fr.w = (int)obs_source_get_width(s);
+	fr.h = (int)obs_source_get_height(s);
+	if (fr.w <= 0 || fr.h <= 0)
+		return fr;
+	enum gs_color_format fmt = fp ? GS_RGBA32F : GS_RGBA;
+	obs_enter_graphics();
+	gs_texrender_t *tr = gs_texrender_create(fmt, GS_ZS_NONE);
+	gs_stagesurf_t *stage = keep ? gs_stagesurface_create(fr.w, fr.h, fmt) : NULL;
+	uint64_t t0 = os_gettime_ns();
+	if (gs_texrender_begin(tr, fr.w, fr.h)) {
+		struct vec4 clear;
+		vec4_zero(&clear);
+		gs_clear(GS_CLEAR_COLOR, &clear, 0, 0);
+		gs_ortho(0, (float)fr.w, 0, (float)fr.h, -100, 100);
+		obs_source_video_render(s);
+		gs_texrender_end(tr);
+		if (stage) {
+			uint8_t *data;
+			uint32_t ls;
+			gs_stage_texture(stage, gs_texrender_get_texture(tr));
+			if (gs_stagesurface_map(stage, &data, &ls)) {
+				if (ms)
+					*ms = (double)(os_gettime_ns() - t0) / 1e6;
+				fr.rgb = malloc((size_t)fr.w * fr.h * 3);
+				for (int y = 0; y < fr.h; y++)
+					for (int x = 0; x < fr.w; x++) {
+						uint8_t *o = fr.rgb + ((size_t)y * fr.w + x) * 3;
+						if (fp) {
+							float *px = (float *)(data + (size_t)y * ls) + x * 4;
+							for (int k = 0; k < 3; k++) {
+								float v = px[k];
+								if (!isfinite(v)) {
+									fr.nan++;
+									v = 0.0f;
+								}
+								v = v < 0 ? 0 : v > 1 ? 1 : v;
+								o[k] = (uint8_t)lrintf(v * 255.0f);
+							}
+						} else {
+							uint8_t *px = data + (size_t)y * ls + x * 4;
+							o[0] = px[0];
+							o[1] = px[1];
+							o[2] = px[2];
+						}
+					}
+				gs_stagesurface_unmap(stage);
+			}
+		} else if (ms) {
+			gs_flush();
+			*ms = (double)(os_gettime_ns() - t0) / 1e6;
+		}
+	}
+	gs_stagesurface_destroy(stage);
+	gs_texrender_destroy(tr);
+	obs_leave_graphics();
+	return fr;
+}
+
+static frame render(obs_source_t *s, int keep)
+{
+	return render_ex(s, keep, 0, NULL);
+}
+
+static void write_ppm(const frame *f, const char *name)
+{
+	if (!f->rgb)
+		return;
+	char path[1200];
+	snprintf(path, sizeof(path), "%s/%s.ppm", out_dir, name);
+	FILE *fp = fopen(path, "wb");
+	if (!fp)
+		return;
+	fprintf(fp, "P6\n%d %d\n255\n", f->w, f->h);
+	fwrite(f->rgb, 1, (size_t)f->w * f->h * 3, fp);
+	fclose(fp);
+}
+
+static double luma_stats(const frame *f, double *sd)
+{
+	double s = 0, s2 = 0;
+	size_t n = (size_t)f->w * f->h;
+	for (size_t i = 0; i < n; i++) {
+		const uint8_t *p = f->rgb + i * 3;
+		double l = (0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]) / 255.0;
+		s += l;
+		s2 += l * l;
+	}
+	double m = s / (double)n;
+	if (sd)
+		*sd = sqrt(fmax(s2 / (double)n - m * m, 0.0));
+	return m;
+}
+
+static void mean_rgb(const frame *f, double out[3])
+{
+	double a[3] = {0, 0, 0};
+	size_t n = (size_t)f->w * f->h;
+	for (size_t i = 0; i < n; i++)
+		for (int k = 0; k < 3; k++)
+			a[k] += f->rgb[i * 3 + k];
+	for (int k = 0; k < 3; k++)
+		out[k] = a[k] / (double)n / 255.0;
+}
+
+/* mean abs difference of the RGB channels, 0..1; -1 when the frames cannot be compared */
+static double frame_diff(const frame *a, const frame *b)
+{
+	if (!a->rgb || !b->rgb || a->w != b->w || a->h != b->h)
+		return -1.0;
+	long long d = 0;
+	size_t n = (size_t)a->w * a->h * 3;
+	for (size_t i = 0; i < n; i++)
+		d += abs((int)a->rgb[i] - (int)b->rgb[i]);
+	return (double)d / ((double)n * 255.0);
+}
+
+/* ------------------------------------------------------------------------------------------ ticks */
+
+/* The tick gate: OBS's video thread parks in a tick callback (called before it ticks the sources) until
+ * the harness lets one tick through. So every frame the harness draws is exactly one source step after the
+ * last, however slow a frame is, and nothing ticks while the harness draws or reads back. */
+static os_sem_t *gate_arrived, *gate_permit;
+static volatile long gate_on;
+static long ticks_total;
+
+static void gate_cb(void *param, float seconds)
+{
+	(void)param;
+	(void)seconds;
+	if (!os_atomic_load_long(&gate_on))
+		return;
+	os_sem_post(gate_arrived); /* the previous loop's source ticks are done */
+	os_sem_wait(gate_permit);
+}
+
+static void gate_start(void)
+{
+	os_sem_init(&gate_arrived, 0);
+	os_sem_init(&gate_permit, 0);
+	os_atomic_set_long(&gate_on, 1);
+	obs_add_tick_callback(gate_cb, NULL);
+	os_sem_wait(gate_arrived); /* parked */
+}
+
+static void gate_stop(void)
+{
+	os_atomic_set_long(&gate_on, 0);
+	os_sem_post(gate_permit);
+	obs_remove_tick_callback(gate_cb, NULL);
+}
+
+/* lets exactly one tick through and waits until every source has ticked, then runs queued UI tasks */
+static int wait_tick(void)
+{
+	ui_drain();
+	os_sem_post(gate_permit);
+	os_sem_wait(gate_arrived);
+	ticks_total++;
+	ui_drain();
+	return 1;
+}
+
+/* one tick, then one draw: returns the frame (read back when keep) and the ticks it advanced */
+static frame step(obs_source_t *s, int keep, int *nticks)
+{
+	int n = wait_tick();
+	if (nticks)
+		*nticks = n;
+	return render(s, keep);
+}
+
+/* runs n ticks, drawing each; returns the last frame read back */
+static frame run_frames(obs_source_t *s, int n)
+{
+	frame last = {0};
+	for (int i = 0; i < n; i++) {
+		frame_free(&last);
+		last = step(s, i == n - 1, NULL);
+	}
+	return last;
+}
+
+/* ------------------------------------------------------------------------------------------ source */
+
+static obs_source_t *make_source(const char *name, const char *look, obs_data_t *extra)
+{
+	obs_data_t *st = obs_data_create();
+	obs_data_set_string(st, "audio_source", ""); /* no audio unless a case feeds it */
+	obs_data_set_string(st, "look", look);
+	if (extra)
+		obs_data_apply(st, extra);
+	obs_source_t *s = obs_source_create("overgrowth_source", name, st, NULL);
+	obs_data_release(st);
+	return s;
+}
+
+static void set_str(obs_source_t *s, const char *k, const char *v)
+{
+	obs_data_t *d = obs_data_create();
+	obs_data_set_string(d, k, v);
+	obs_source_update(s, d);
+	obs_data_release(d);
+}
+
+typedef struct {
+	int look_old, look_new, w, h;
+	double mix, phase;
+} og_state;
+
+static og_state get_state(obs_source_t *s)
+{
+	og_state r = {-1, -1, 0, 0, -1, -1};
+	calldata_t cd = {0};
+	proc_handler_call(obs_source_get_proc_handler(s), "og_state", &cd);
+	const char *j = calldata_string(&cd, "json");
+	if (j)
+		sscanf(j, "{\"look_old\":%d,\"look_new\":%d,\"mix\":%lf,\"phase\":%lf,\"w\":%d,\"h\":%d}", &r.look_old,
+		       &r.look_new, &r.mix, &r.phase, &r.w, &r.h);
+	calldata_free(&cd);
+	return r;
+}
+
+static void feed(obs_source_t *s, const char *pattern)
+{
+	calldata_t cd = {0};
+	calldata_set_string(&cd, "pattern", pattern);
+	proc_handler_call(obs_source_get_proc_handler(s), "og_feed", &cd);
+	calldata_free(&cd);
+}
+
+/* OG_DIFF_LOG=<min>: prints every consecutive-frame diff at or above <min> (frame, diff, mix, luma before/after) */
+static void diff_log(const char *tag, int n, double d, obs_source_t *s, const frame *a, const frame *b)
+{
+	const char *e = getenv("OG_DIFF_LOG");
+	if (!e || !*e || d < atof(e))
+		return;
+	og_state st = get_state(s);
+	printf("    %s frame %d diff %.4f mix %.3f looks %d->%d luma %.4f -> %.4f\n", tag, n, d, st.mix, st.look_old,
+	       st.look_new, a->rgb ? luma_stats(a, NULL) : -1.0, b->rgb ? luma_stats(b, NULL) : -1.0);
+}
+
+static int cmp_dbl(const void *a, const void *b)
+{
+	double x = *(const double *)a, y = *(const double *)b;
+	return x < y ? -1 : x > y;
+}
+
+static double median(double *v, int n)
+{
+	if (n <= 0)
+		return 0.0;
+	qsort(v, (size_t)n, sizeof(double), cmp_dbl);
+	return n % 2 ? v[n / 2] : 0.5 * (v[n / 2 - 1] + v[n / 2]);
+}
+
+#define FAILF(c, ...)                   \
+	do {                            \
+		printf("FAIL %s: ", c); \
+		printf(__VA_ARGS__);    \
+		printf("\n");           \
+		fails++;                \
+		goto out;               \
+	} while (0)
+
+/* the luma window of a healthy frame */
+static int luma_ok(const frame *f, double *m, double *sd)
+{
+	*m = luma_stats(f, sd);
+	return *m >= 0.04 && *m <= 0.85 && *sd > 0.05;
+}
+
+/* ------------------------------------------------------------------------------------------ cases */
+
+static double look_rgb[NLOOKS][3];
+static int looks_rendered;
+
+static void case_looks_render(void)
+{
+	const char *c = "looks_render";
+	obs_source_t *s = NULL;
+	frame f200 = {0}, f240 = {0};
+	printf("  look        luma    sd    diff200-240  max step  mean rgb\n");
+	for (int i = 0; i < NLOOKS; i++) {
+		compile_failed = 0;
+		s = make_source("og_look", LOOKS[i], NULL);
+		double maxstep = 0; /* steady motion: the largest consecutive-frame diff over frames 200-240 */
+		frame prev = {0};
+		for (int n = 1; n <= 240; n++) {
+			frame f = step(s, n >= 200, NULL);
+			if (n > 200) {
+				double d = frame_diff(&prev, &f);
+				diff_log(LOOKS[i], n, d, s, &prev, &f);
+				maxstep = d > maxstep ? d : maxstep;
+			}
+			frame_free(&prev);
+			if (n == 200)
+				f200 = f;
+			else if (n == 240)
+				f240 = f;
+			if (n >= 200 && n < 240) {
+				prev.w = f.w;
+				prev.h = f.h;
+				prev.rgb = malloc((size_t)f.w * f.h * 3);
+				memcpy(prev.rgb, f.rgb, (size_t)f.w * f.h * 3);
+			}
+			if (n != 200 && n != 240)
+				frame_free(&f);
+		}
+		frame_free(&prev);
+		if (compile_failed)
+			FAILF(c, "%s: %s", LOOKS[i], last_fail);
+		if (!f240.rgb || !f200.rgb)
+			FAILF(c, "%s: frames not read back", LOOKS[i]);
+		double m, sd, d = frame_diff(&f200, &f240);
+		int ok = luma_ok(&f240, &m, &sd);
+		mean_rgb(&f240, look_rgb[i]);
+		{
+			char nm[64];
+			snprintf(nm, sizeof(nm), "look_%s", LOOKS[i]);
+			write_ppm(&f240, nm);
+		}
+		printf("  %-10s  %.3f  %.3f  %.4f       %.4f    %.3f %.3f %.3f\n", LOOKS[i], m, sd, d, maxstep, look_rgb[i][0],
+		       look_rgb[i][1], look_rgb[i][2]);
+		if (!ok)
+			FAILF(c, "%s: frame 240 luma %.3f sd %.3f (want 0.04..0.85, sd > 0.05)", LOOKS[i], m, sd);
+		if (!(d > 0.004))
+			FAILF(c, "%s: frames 200 and 240 differ by %.4f (want > 0.004)", LOOKS[i], d);
+		frame_free(&f200);
+		frame_free(&f240);
+		obs_source_release(s);
+		s = NULL;
+	}
+	looks_rendered = 1;
+	printf("PASS %s\n", c);
+out:
+	frame_free(&f200);
+	frame_free(&f240);
+	obs_source_release(s);
+}
+
+static void case_looks_distinct(void)
+{
+	const char *c = "looks_distinct";
+	if (!looks_rendered)
+		FAILF(c, "needs looks_render (run it first)");
+	double best = 1e9;
+	int bi = 0, bj = 0;
+	for (int i = 0; i < NLOOKS; i++)
+		for (int j = i + 1; j < NLOOKS; j++) {
+			double d = 0;
+			for (int k = 0; k < 3; k++)
+				d += (look_rgb[i][k] - look_rgb[j][k]) * (look_rgb[i][k] - look_rgb[j][k]);
+			d = sqrt(d);
+			if (d < best) {
+				best = d;
+				bi = i;
+				bj = j;
+			}
+		}
+	printf("  closest pair %s / %s: mean RGB distance %.4f\n", LOOKS[bi], LOOKS[bj], best);
+	if (!(best > 0.02))
+		FAILF(c, "%s and %s mean RGB differ by %.4f (want > 0.02)", LOOKS[bi], LOOKS[bj], best);
+	printf("PASS %s\n", c);
+out:;
+}
+
+static double trans_median_ms = -1.0;
+
+static void case_transition(void)
+{
+	const char *c = "transition";
+	obs_data_t *x = obs_data_create();
+	obs_data_set_double(x, "transition", 4.0);
+	obs_source_t *s = make_source("og_trans", "grass", x);
+	obs_data_release(x);
+	frame prev = run_frames(s, 120);
+	double maxd = 0, times[600];
+	int nt = 0, settled_at = -1;
+	set_str(s, "look", "poppy");
+	/* 4.2 s after the change, plus a few frames of the steady new look */
+	for (int n = 1; n <= 260; n++) {
+		double ms = 0;
+		wait_tick();
+		frame f = render_ex(s, 1, 0, &ms);
+		if (n <= 240 && nt < 600)
+			times[nt++] = ms;
+		double d = frame_diff(&prev, &f);
+		diff_log("transition", n, d, s, &prev, &f);
+		if (d > maxd)
+			maxd = d;
+		if (n == 60 || n == 120 || n == 180) {
+			char nm[64];
+			snprintf(nm, sizeof(nm), "transition_%ds", n / 60);
+			write_ppm(&f, nm);
+		}
+		og_state st = get_state(s);
+		if (settled_at < 0 && st.look_old == 9 && st.look_new == 9)
+			settled_at = n;
+		frame_free(&prev);
+		prev = f;
+	}
+	frame_free(&prev);
+	trans_median_ms = median(times, nt);
+	printf("  max consecutive diff %.4f, settled on poppy at +%.2f s, transition frame median %.2f ms\n", maxd,
+	       settled_at / 60.0, trans_median_ms);
+	if (compile_failed)
+		FAILF(c, "%s", last_fail);
+	if (!(maxd < DIFF_MAX))
+		FAILF(c, "consecutive-frame diff reached %.4f (want < %.2f)", maxd, DIFF_MAX);
+	if (settled_at < 0 || settled_at > 252) /* 4.2 s = 252 ticks */
+		FAILF(c, "og_state not look_old == look_new == 9 by +4.2 s (settled at frame %d)", settled_at);
+	printf("PASS %s\n", c);
+out:
+	obs_source_release(s);
+}
+
+static obs_hotkey_id next_id = OBS_INVALID_HOTKEY_ID;
+static obs_source_t *hk_owner;
+static bool hk_enum(void *d, obs_hotkey_id id, obs_hotkey_t *k)
+{
+	(void)d;
+	if (!strcmp(obs_hotkey_get_name(k), "overgrowth.next") &&
+	    obs_hotkey_get_registerer_type(k) == OBS_HOTKEY_REGISTERER_SOURCE) {
+		obs_weak_source_t *w = obs_hotkey_get_registerer(k);
+		obs_source_t *o = obs_weak_source_get_source(w);
+		if (o == hk_owner)
+			next_id = id;
+		obs_source_release(o);
+	}
+	return true;
+}
+
+static void press_next(void)
+{
+	obs_hotkey_trigger_routed_callback(next_id, true);
+	obs_hotkey_trigger_routed_callback(next_id, false);
+}
+
+static void case_transition_spam(void)
+{
+	const char *c = "transition_spam";
+	const double T = 4.0;
+	obs_data_t *x = obs_data_create();
+	obs_data_set_double(x, "transition", T);
+	obs_source_t *s = make_source("og_spam", "grass", x);
+	obs_data_release(x);
+	hk_owner = s;
+	next_id = OBS_INVALID_HOTKEY_ID;
+	obs_enum_hotkeys(hk_enum, NULL);
+	frame prev = run_frames(s, 60);
+	double maxd = 0;
+	int target = (4 + 10) % NLOOKS; /* grass + 10 x next */
+	int settled_at = -1, n = 0;
+	/* settle bound after the 10th press: the rest of the first transition, then T for the deferred look */
+	int bound = (int)llround((T - 0.9 + T + 0.2) * 60.0);
+	if (next_id == OBS_INVALID_HOTKEY_ID)
+		FAILF(c, "no overgrowth.next hotkey registered for the source");
+	obs_hotkey_enable_callback_rerouting(true);
+	for (int p = 0; p < 10; p++) {
+		press_next();
+		for (int k = 0; k < 6; k++) {
+			wait_tick();
+			frame f = render(s, 1);
+			double d = frame_diff(&prev, &f);
+			diff_log("spam", p * 6 + k + 1, d, s, &prev, &f);
+			if (d > maxd)
+				maxd = d;
+			frame_free(&prev);
+			prev = f;
+		}
+	}
+	/* the 10th press was 6 ticks ago */
+	for (n = 7; n <= bound + 120; n++) {
+		wait_tick();
+		frame f = render(s, 1);
+		double d = frame_diff(&prev, &f);
+		diff_log("spam+", n, d, s, &prev, &f);
+		if (d > maxd)
+			maxd = d;
+		frame_free(&prev);
+		prev = f;
+		og_state st = get_state(s);
+		if (settled_at < 0 && st.look_old == target && st.look_new == target)
+			settled_at = n;
+	}
+	{
+		obs_data_t *cur = obs_source_get_settings(s);
+		printf("  max consecutive diff %.4f, settled on %s %.2f s after the 10th press (bound %.2f s), "
+		       "look setting now '%s'\n",
+		       maxd, LOOKS[target], settled_at / 60.0, bound / 60.0, obs_data_get_string(cur, "look"));
+		int wb = !strcmp(obs_data_get_string(cur, "look"), LOOKS[target]);
+		obs_data_release(cur);
+		if (!(maxd < DIFF_MAX))
+			FAILF(c, "consecutive-frame diff reached %.4f (want < %.2f)", maxd, DIFF_MAX);
+		if (settled_at < 0 || settled_at > bound)
+			FAILF(c, "not settled on %s within %.2f s of the 10th press (at %d frames)", LOOKS[target],
+			      bound / 60.0, settled_at);
+		if (!wb)
+			FAILF(c, "the look setting was not written back to %s", LOOKS[target]);
+	}
+	printf("PASS %s\n", c);
+out:
+	frame_free(&prev);
+	obs_source_release(s);
+}
+
+/* phase advance over 600 ticks of a fresh meadow source; -1 when the phase ever fails to increase */
+static double phase_run(int fed, double *maxd, int *nonincr)
+{
+	obs_data_t *x = obs_data_create();
+	obs_data_set_int(x, "music", 100);
+	obs_source_t *s = make_source(fed ? "og_audio" : "og_silent", "meadow", x);
+	obs_data_release(x);
+	if (fed)
+		feed(s, "kick120");
+	frame prev = {0};
+	double p0 = get_state(s).phase, last = p0;
+	*nonincr = 0;
+	*maxd = 0;
+	for (int n = 1; n <= 600; n++) {
+		wait_tick();
+		frame f = render(s, 1);
+		double d = frame_diff(&prev, &f);
+		diff_log(fed ? "audio" : "silent", n, d, s, &prev, &f);
+		if (d > *maxd)
+			*maxd = d;
+		frame_free(&prev);
+		prev = f;
+		double ph = get_state(s).phase;
+		if (!(ph > last))
+			(*nonincr)++;
+		last = ph;
+	}
+	frame_free(&prev);
+	if (fed)
+		feed(s, "off");
+	obs_source_release(s);
+	return last - p0;
+}
+
+static double silent_adv = -1.0;
+
+static void case_silent(void)
+{
+	const char *c = "silent";
+	double maxd;
+	int nonincr;
+	silent_adv = phase_run(0, &maxd, &nonincr);
+	printf("  phase advance over 600 frames %.4f (max consecutive diff %.4f)\n", silent_adv, maxd);
+	if (nonincr)
+		FAILF(c, "phase did not increase on %d of 600 frames", nonincr);
+	printf("PASS %s\n", c);
+out:;
+}
+
+static void case_audio(void)
+{
+	const char *c = "audio";
+	double maxd, sd;
+	int nonincr;
+	if (silent_adv < 0)
+		silent_adv = phase_run(0, &sd, &nonincr);
+	double adv = phase_run(1, &maxd, &nonincr);
+	printf("  phase advance %.4f fed vs %.4f silent (x%.2f), max consecutive diff %.4f\n", adv, silent_adv,
+	       adv / silent_adv, maxd);
+	if (!(adv >= 1.4 * silent_adv))
+		FAILF(c, "phase advance x%.2f of silent (want >= 1.4)", adv / silent_adv);
+	if (!(maxd < DIFF_MAX))
+		FAILF(c, "consecutive-frame diff reached %.4f (want < %.2f)", maxd, DIFF_MAX);
+	printf("PASS %s\n", c);
+out:;
+}
+
+static void case_resize(void)
+{
+	const char *c = "resize";
+	obs_source_t *s = make_source("og_resize", "fern", NULL);
+	frame f = run_frames(s, 120);
+	frame_free(&f);
+	compile_failed = 0;
+	set_str(s, "resolution", "1080p");
+	int got = -1;
+	for (int n = 1; n <= 2 && got < 0; n++) {
+		wait_tick();
+		if (obs_source_get_width(s) == 1920 && obs_source_get_height(s) == 1080)
+			got = n;
+	}
+	if (got < 0)
+		FAILF(c, "size %ux%u two frames after the switch (want 1920x1080)", obs_source_get_width(s),
+		      obs_source_get_height(s));
+	f = step(s, 1, NULL);
+	double m, sd;
+	if (compile_failed)
+		FAILF(c, "%s", last_fail);
+	if (!f.rgb || f.w != 1920 || f.h != 1080)
+		FAILF(c, "next frame %dx%d not read back at 1920x1080", f.w, f.h);
+	if (!luma_ok(&f, &m, &sd))
+		FAILF(c, "1080p frame luma %.3f sd %.3f (want 0.04..0.85, sd > 0.05)", m, sd);
+	write_ppm(&f, "resize_1080p");
+	printf("  1920x1080 after %d frame(s); next frame luma %.3f sd %.3f\n", got, m, sd);
+	printf("PASS %s\n", c);
+out:
+	frame_free(&f);
+	obs_source_release(s);
+}
+
+static void case_hide_show(void)
+{
+	const char *c = "hide_show";
+	obs_source_t *s = make_source("og_hide", "tide", NULL);
+	obs_set_output_source(0, s);
+	frame f240 = run_frames(s, 240), back = {0};
+	double m240 = luma_stats(&f240, NULL);
+	obs_set_output_source(0, NULL); /* deactivated, not drawn, for 60 frames */
+	for (int n = 0; n < 60; n++)
+		wait_tick();
+	obs_set_output_source(0, s);
+	wait_tick();
+	back = render_ex(s, 1, 1, NULL); /* float readback: NaN shows */
+	if (!back.rgb)
+		FAILF(c, "first frame back not read back");
+	double mb = luma_stats(&back, NULL);
+	printf("  frame 240 luma %.3f, first frame back %.3f, NaN/Inf channels %d\n", m240, mb, back.nan);
+	if (!(mb < m240 + 0.1))
+		FAILF(c, "first frame back luma %.3f >= frame 240's %.3f + 0.1 (stale burn-in)", mb, m240);
+	if (back.nan)
+		FAILF(c, "%d NaN/Inf channels in the first frame back", back.nan);
+	printf("PASS %s\n", c);
+out:
+	obs_set_output_source(0, NULL);
+	frame_free(&f240);
+	frame_free(&back);
+	obs_source_release(s);
+}
+
+static void case_budget(void)
+{
+	const char *c = "budget";
+	if (getenv("OG_NO_BUDGET") && *getenv("OG_NO_BUDGET") && strcmp(getenv("OG_NO_BUDGET"), "0")) {
+		printf("SKIP %s (OG_NO_BUDGET)\n", c);
+		return;
+	}
+	int over = 0;
+	char why[512] = "";
+	printf("  look        median ms (frames 60-240, 720p, draw + readback)\n");
+	for (int i = 0; i < NLOOKS; i++) {
+		double best = 1e9;
+		for (int attempt = 0; attempt < 3 && best > LOOK_BUDGET_MS; attempt++) {
+			obs_source_t *s = make_source("og_budget", LOOKS[i], NULL);
+			double t[181];
+			int nt = 0;
+			for (int n = 1; n <= 240; n++) {
+				double ms = 0;
+				wait_tick();
+				frame f = render_ex(s, n >= 60, 0, &ms);
+				if (n >= 60)
+					t[nt++] = ms;
+				frame_free(&f);
+			}
+			obs_source_release(s);
+			double md = median(t, nt);
+			if (md < best)
+				best = md;
+		}
+		printf("  %-10s  %.2f%s\n", LOOKS[i], best, best > LOOK_BUDGET_MS ? "  OVER" : "");
+		if (best > LOOK_BUDGET_MS && !over++)
+			snprintf(why, sizeof(why), "%s median %.2f ms > %.1f", LOOKS[i], best, LOOK_BUDGET_MS);
+	}
+	/* a transition: grass -> poppy over 4 s, every transition frame timed */
+	double best = 1e9;
+	for (int attempt = 0; attempt < 3 && best > TRANS_BUDGET_MS; attempt++) {
+		obs_data_t *x = obs_data_create();
+		obs_data_set_double(x, "transition", 4.0);
+		obs_source_t *s = make_source("og_budget_t", "grass", x);
+		obs_data_release(x);
+		frame f = run_frames(s, 60);
+		frame_free(&f);
+		set_str(s, "look", "poppy");
+		double t[240];
+		int nt = 0;
+		for (int n = 1; n <= 240; n++) {
+			double ms = 0;
+			wait_tick();
+			f = render_ex(s, 1, 0, &ms);
+			t[nt++] = ms;
+			frame_free(&f);
+		}
+		obs_source_release(s);
+		double md = median(t, nt);
+		if (md < best)
+			best = md;
+	}
+	printf("  transition  %.2f%s\n", best, best > TRANS_BUDGET_MS ? "  OVER" : "");
+	if (best > TRANS_BUDGET_MS && !over++)
+		snprintf(why, sizeof(why), "transition median %.2f ms > %.1f", best, TRANS_BUDGET_MS);
+	if (over)
+		FAILF(c, "%s (%d over)", why, over);
+	printf("PASS %s\n", c);
+out:;
+}
+
+static void case_long_run(void)
+{
+	const char *c = "long_run";
+	int frames = getenv("OG_LONG_FRAMES") ? atoi(getenv("OG_LONG_FRAMES")) : 20000;
+	obs_data_t *x = obs_data_create();
+	obs_data_set_int(x, "autocycle_min", 1);
+	obs_data_set_int(x, "music", 100);
+	obs_source_t *s = make_source("og_long", "meadow", x);
+	obs_data_release(x);
+	feed(s, "kick120");
+	compile_failed = 0;
+	int changes = 0, last_new = get_state(s).look_new;
+	frame f = {0};
+	for (int n = 1; n <= frames; n++) {
+		frame_free(&f);
+		f = step(s, n == frames, NULL);
+		if (n % 60 == 0) {
+			og_state st = get_state(s);
+			if (st.look_new != last_new) {
+				changes++;
+				last_new = st.look_new;
+			}
+		}
+	}
+	feed(s, "off");
+	double m, sd;
+	og_state st = get_state(s);
+	if (compile_failed)
+		FAILF(c, "%s", last_fail);
+	if (!f.rgb)
+		FAILF(c, "last frame not read back");
+	int ok = luma_ok(&f, &m, &sd);
+	write_ppm(&f, "long_run_last");
+	printf("  %d frames, %d auto-cycle look changes, now %s, phase %.2f; last frame luma %.3f sd %.3f\n", frames,
+	       changes, st.look_new >= 0 && st.look_new < NLOOKS ? LOOKS[st.look_new] : "?", st.phase, m, sd);
+	if (!ok)
+		FAILF(c, "last frame luma %.3f sd %.3f (want 0.04..0.85, sd > 0.05)", m, sd);
+	if (changes < 1)
+		FAILF(c, "auto-cycle (1 min) never changed the look over %d frames", frames);
+	printf("PASS %s (bmem checked at shutdown)\n", c);
+out:
+	frame_free(&f);
+	obs_source_release(s);
+}
+
+/* ------------------------------------------------------------------------------------------ main */
+
+static int case_listed(const char *list, const char *name)
+{
+	size_t n = strlen(name);
+	for (const char *p = list; (p = strstr(p, name)); p += n)
+		if ((p == list || p[-1] == ',') && (p[n] == 0 || p[n] == ','))
+			return 1;
+	return 0;
+}
+
+int main(int argc, char **argv)
+{
+	if (argc < 3) {
+		fprintf(stderr, "usage: %s <overgrowth.plugin|dll> <out_dir> [case[,case...]]\n", argv[0]);
+		return 2;
+	}
+	setvbuf(stdout, NULL, _IONBF, 0);
+	const char *plugin = argv[1], *only = argc > 3 ? argv[3] : NULL;
+	out_dir = argv[2];
+#ifdef _WIN32
+	_putenv_s("OG_FIXED_DT", FIXED_DT);
+#else
+	setenv("OG_FIXED_DT", FIXED_DT, 1);
+#endif
+	os_mkdirs(out_dir);
+	base_set_log_handler(log_handler, NULL);
+	pthread_mutex_init(&ui_mutex, NULL);
+	ui_thread = pthread_self();
+	char cfg[1024];
+	snprintf(cfg, sizeof(cfg), "%s/obs-config", out_dir);
+	os_mkdirs(cfg);
+	if (!obs_startup("en-US", cfg, NULL)) {
+		printf("FAIL obs_startup\n");
+		return 1;
+	}
+	obs_set_ui_task_handler(ui_handler);
+	obs_add_data_path(OBS_APP "/Frameworks/libobs.framework/Versions/A/Resources/");
+	struct obs_audio_info ai = {.samples_per_sec = 48000, .speakers = SPEAKERS_STEREO};
+	obs_reset_audio(&ai);
+	struct obs_video_info vi = {0};
+	vi.graphics_module = OBS_APP "/Frameworks/libobs-opengl.dylib";
+	vi.fps_num = 60;
+	vi.fps_den = 1;
+	vi.base_width = vi.output_width = CANVAS_W;
+	vi.base_height = vi.output_height = CANVAS_H;
+	vi.output_format = VIDEO_FORMAT_NV12;
+	vi.colorspace = VIDEO_CS_709;
+	vi.range = VIDEO_RANGE_PARTIAL;
+	vi.scale_type = OBS_SCALE_BICUBIC;
+	vi.gpu_conversion = true;
+	if (obs_reset_video(&vi) != OBS_VIDEO_SUCCESS) {
+		printf("FAIL obs_reset_video\n");
+		return 1;
+	}
+	char bin[1024], data[1024];
+	snprintf(bin, sizeof(bin), "%s/Contents/MacOS/overgrowth", plugin);
+	snprintf(data, sizeof(data), "%s/Contents/Resources", plugin);
+	obs_module_t *mod = NULL;
+	int r = obs_open_module(&mod, bin, data);
+	if (r != MODULE_SUCCESS || !obs_init_module(mod)) {
+		printf("FAIL load %s (%d)\n", bin, r);
+		return 1;
+	}
+
+	gate_start();
+	static const struct {
+		const char *name;
+		void (*fn)(void);
+	} cases[] = {{"looks_render", case_looks_render},
+		     {"looks_distinct", case_looks_distinct},
+		     {"transition", case_transition},
+		     {"transition_spam", case_transition_spam},
+		     {"silent", case_silent},
+		     {"audio", case_audio},
+		     {"resize", case_resize},
+		     {"hide_show", case_hide_show},
+		     {"budget", case_budget},
+		     {"long_run", case_long_run}};
+	int ran = 0;
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		/* looks_distinct compares looks_render's frames */
+		if (only && !case_listed(only, cases[i].name) &&
+		    !(!strcmp(cases[i].name, "looks_render") && case_listed(only, "looks_distinct")))
+			continue;
+		uint64_t t0 = os_gettime_ns();
+		cases[i].fn();
+		if (getenv("OG_VERBOSE"))
+			printf("  (%s took %.1f s)\n", cases[i].name, (os_gettime_ns() - t0) / 1e9);
+		ran++;
+	}
+	if (!ran) {
+		printf("FAIL: unknown case %s\n", only);
+		fails++;
+	}
+	printf("ticks %ld\n", ticks_total);
+
+	obs_set_output_source(0, NULL);
+	gate_stop();
+	ui_drain();
+	obs_shutdown();
+	os_sem_destroy(gate_arrived); /* after the video thread has gone */
+	os_sem_destroy(gate_permit);
+	long leaks = bnum_allocs();
+	if (leaks > HOST_BASE_ALLOCS) {
+		printf("FAIL shutdown: %ld bmem allocations left after obs_shutdown, want %d\n", leaks,
+		       HOST_BASE_ALLOCS);
+		fails++;
+	}
+	printf(fails ? "OVERGROWTH HOST TEST FAILED (%d)\n" : "OVERGROWTH HOST TEST PASSED\n", fails);
+	return fails ? 1 : 0;
+}
