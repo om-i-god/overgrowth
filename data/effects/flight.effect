@@ -338,9 +338,10 @@ float3 flight_layer(float4 Ly,float2 p,float3 col,float3 fog){
   prB=process(kB,q,s,swayTime);
   if(front>=1.) m=1.;
   else{
-   // 4.6 (not the mockup's 4.2): at front -> 1 the band ff-.35 = 4.05 clears the grow mask's
-   // reach (gf <= 4.0), so m is already 1 wherever the layer shows: no pop when front hits 1
-   float ff=front*4.6-.2;
+   // 5.5 (not the mockup's 4.2): at front -> 1, ff-.35 = 4.95 clears the grow mask's reach
+   // (gf <= 4.0) plus the gap between the two noise fields (.9*fbm), so m is already 1 wherever
+   // the layer shows: no pixel jumps when front hits 1
+   float ff=front*5.5-.2;
    m=smoothstep(ff,ff-.35,(rho-R)+.9*fbm(q*1.2+s*2.+7.));
   }
  }
