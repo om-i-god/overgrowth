@@ -1109,6 +1109,10 @@ static void case_deriv_orient(void)
 	gs_stagesurf_t *stage = gs_stagesurface_create(N, N, GS_RGBA);
 	gs_blend_state_push(); /* as the flight pass draws */
 	gs_enable_blending(false);
+	/* OBS renders sources with culling off; this case can run before the video thread has drawn a frame
+	 * (and set it), and a sprite under gs_ortho's flipped y is back-facing */
+	enum gs_cull_mode cull = gs_get_cull_mode();
+	gs_set_cull_mode(GS_NEITHER);
 	if (e && gs_texrender_begin(tr, N, N)) {
 		struct vec4 clear;
 		vec4_zero(&clear);
@@ -1134,6 +1138,7 @@ static void case_deriv_orient(void)
 			gs_stagesurface_unmap(stage);
 		}
 	}
+	gs_set_cull_mode(cull);
 	gs_blend_state_pop();
 	gs_stagesurface_destroy(stage);
 	gs_texrender_destroy(tr);
