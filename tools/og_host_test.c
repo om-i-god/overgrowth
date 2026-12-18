@@ -1,5 +1,6 @@
-/* og_host_test — loads overgrowth.plugin into the real libobs (throwaway config, 1280x720 canvas, OpenGL)
- * and checks the source frame by frame. Skeleton from Recur's tools/recur_host_test.c.
+/* og_host_test — loads overgrowth.plugin into the real libobs (throwaway config, 1280x720 canvas; OpenGL on
+ * macOS, D3D11 on Windows) and checks the source frame by frame. Windows: set OBS_ROOT to the OBS folder (the
+ * one holding bin/ and data/), OG_DATA to the plugin's data dir, and run it from OBS's bin/64bit. Skeleton from Recur's tools/recur_host_test.c.
  *
  *   og_host_test <overgrowth.plugin|dll> <out_dir> [case[,case...]]
  *
@@ -50,7 +51,9 @@ static void log_handler(int lvl, const char *fmt, va_list args, void *p)
 		compile_failed = 1;
 		snprintf(last_fail, sizeof(last_fail), "%s", buf);
 	}
-	if (lvl <= LOG_WARNING || getenv("OG_VERBOSE"))
+	/* effect compile times ("[overgrowth] compiled") and the adapter: the first-load stall on each backend */
+	if (lvl <= LOG_WARNING || getenv("OG_VERBOSE") || strstr(buf, "[overgrowth] compiled ") ||
+	    strstr(buf, "Microsoft Basic Render Driver"))
 		printf("%s\n", buf);
 }
 
@@ -1168,11 +1171,26 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	obs_set_ui_task_handler(ui_handler);
+#ifdef _WIN32
+	const char *root = getenv("OBS_ROOT");
+	if (!root) {
+		printf("FAIL: set OBS_ROOT to the OBS folder (the one containing bin/ and data/)\n");
+		return 1;
+	}
+	char dp[1024];
+	snprintf(dp, sizeof(dp), "%s/data/libobs/", root);
+	obs_add_data_path(dp);
+#else
 	obs_add_data_path(OBS_APP "/Frameworks/libobs.framework/Versions/A/Resources/");
+#endif
 	struct obs_audio_info ai = {.samples_per_sec = 48000, .speakers = SPEAKERS_STEREO};
 	obs_reset_audio(&ai);
 	struct obs_video_info vi = {0};
+#ifdef _WIN32
+	vi.graphics_module = "libobs-d3d11";
+#else
 	vi.graphics_module = OBS_APP "/Frameworks/libobs-opengl.dylib";
+#endif
 	vi.fps_num = 60;
 	vi.fps_den = 1;
 	vi.base_width = vi.output_width = CANVAS_W;
@@ -1187,8 +1205,20 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	char bin[1024], data[1024];
+#ifdef _WIN32
+	/* libobs names a module after the text past the last '/', as OBS's own loader passes it */
+	snprintf(bin, sizeof(bin), "%s", plugin);
+	snprintf(data, sizeof(data), "%s", getenv("OG_DATA") ? getenv("OG_DATA") : "data");
+	for (char *q = bin; *q; q++)
+		if (*q == '\\')
+			*q = '/';
+	for (char *q = data; *q; q++)
+		if (*q == '\\')
+			*q = '/';
+#else
 	snprintf(bin, sizeof(bin), "%s/Contents/MacOS/overgrowth", plugin);
 	snprintf(data, sizeof(data), "%s/Contents/Resources", plugin);
+#endif
 	obs_module_t *mod = NULL;
 	int r = obs_open_module(&mod, bin, data);
 	if (r != MODULE_SUCCESS || !obs_init_module(mod)) {

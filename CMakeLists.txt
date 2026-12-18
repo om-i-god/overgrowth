@@ -122,13 +122,22 @@ if(OG_OBS_OK)
 endif()
 
 # headless OBS host test: loads the plugin into the real libobs with a throwaway config and renders frames
-# (tools/og_host_test.c). ctest `host` runs every case but `budget` (timing needs a quiet machine).
-if(OG_OBS_OK AND APPLE)
+# (tools/og_host_test.c). ctest `host` runs every case but `budget` (timing needs a quiet machine). Windows
+# builds the exe only (CI runs it from OBS's bin/64bit against D3D11).
+if(OG_OBS_OK)
   add_executable(og_host_test tools/og_host_test.c)
   target_include_directories(og_host_test PRIVATE "${OBS_SRC}/libobs" "${GEN_INC}" "${CMAKE_SOURCE_DIR}/deps/simde")
-  target_link_libraries(og_host_test PRIVATE "-F${OBS_APP}/Contents/Frameworks" "-framework libobs" "-Wl,-rpath,${OBS_APP}/Contents/Frameworks")
-  target_compile_options(og_host_test PRIVATE -Wall -Wno-unused-parameter -Wno-deprecated-declarations)
+  if(APPLE)
+    target_link_libraries(og_host_test PRIVATE "-F${OBS_APP}/Contents/Frameworks" "-framework libobs" "-Wl,-rpath,${OBS_APP}/Contents/Frameworks")
+    target_compile_options(og_host_test PRIVATE -Wall -Wno-unused-parameter -Wno-deprecated-declarations)
+  else()
+    target_include_directories(og_host_test PRIVATE "${OBS_SRC}/deps/w32-pthreads")
+    target_link_libraries(og_host_test PRIVATE "${OBS_LIB}" "${PTHREADS_LIB}")
+    target_compile_definitions(og_host_test PRIVATE _CRT_SECURE_NO_WARNINGS _USE_MATH_DEFINES)
+  endif()
   add_dependencies(og_host_test overgrowth)
+endif()
+if(OG_OBS_OK AND APPLE)
   add_test(NAME host COMMAND og_host_test "${CMAKE_BINARY_DIR}/overgrowth.plugin" "${CMAKE_BINARY_DIR}/host")
   set_tests_properties(host PROPERTIES ENVIRONMENT "OG_NO_BUDGET=1;OG_FIXED_DT=0.0166667" TIMEOUT 3600)
 endif()

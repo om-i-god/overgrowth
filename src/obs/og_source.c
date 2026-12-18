@@ -173,9 +173,12 @@ static gs_effect_t *og_load_effect(const char *name)
 		return NULL;
 	}
 	char *err = NULL;
+	uint64_t t0 = os_gettime_ns();
 	gs_effect_t *e = gs_effect_create_from_file(path, &err);
 	if (!e)
 		blog(LOG_ERROR, "[overgrowth] compile failed: %s: %s", name, err && *err ? err : "(no message)");
+	else /* the first-load stall: fxc on D3D11, the GLSL compiler on OpenGL */
+		blog(LOG_INFO, "[overgrowth] compiled %s in %.0f ms", name, (os_gettime_ns() - t0) / 1e6);
 	bfree(err);
 	bfree(path);
 	return e;

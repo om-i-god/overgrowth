@@ -1,0 +1,132 @@
+name: build
+
+on:
+  push:
+    branches: [main, v1]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      cases:
+        description: "Host test cases to run, comma-separated"
+        required: false
+        default: "looks_render,looks_distinct,transition,resize"
+
+env:
+  OBS_VERSION: "33.0.1"
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Fetch OBS headers
+        shell: bash
+        run: sh tools/fetch-deps.sh
+
+      - name: Fetch OBS for Windows (obs.dll, w32-pthreads.dll + runtime for the host test)
+        shell: pwsh
+        run: |
+          $v = $env:OBS_VERSION
+          curl.exe -sSfL -o obs.zip "https://github.com/obsproject/obs-studio/releases/download/$v/OBS-Studio-$v-Windows-x64.zip"
+          Expand-Archive obs.zip -DestinationPath obs
+          $dll = Get-ChildItem -Recurse obs -Filter obs.dll | Where-Object { $_.Directory.Name -eq "64bit" } | Select-Object -First 1
+          if (-not $dll) { throw "obs.dll not found in the OBS zip" }
+          "OBS_ROOT=$($dll.Directory.Parent.Parent.FullName)" | Out-File -Append $env:GITHUB_ENV
+          "OBS_BIN=$($dll.Directory.FullName)" | Out-File -Append $env:GITHUB_ENV
+          if (-not (Test-Path (Join-Path $dll.Directory "w32-pthreads.dll"))) { throw "w32-pthreads.dll not found beside obs.dll" }
+
+      - name: Import libraries for obs.dll and w32-pthreads.dll
+        shell: pwsh
+        run: |
+          tools/make-obs-lib.ps1 -Dll "$env:OBS_BIN\obs.dll" -Out deps\obs.lib
+          tools/make-obs-lib.ps1 -Dll "$env:OBS_BIN\w32-pthreads.dll" -Out deps\w32-pthreads.lib -Library w32-pthreads
+
+      - name: Build (MSVC)
+        shell: pwsh
+        run: |
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DOBS_LIB="$PWD\deps\obs.lib" `
+            -DPTHREADS_LIB="$PWD\deps\w32-pthreads.lib"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build --config Release -- /m
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path build\stage\overgrowth\overgrowth.dll)) { throw "overgrowth.dll was not staged" }
+          if (-not (Test-Path build\Release\og_host_test.exe)) { throw "og_host_test.exe was not built" }
+          dumpbin /nologo /dependents build\stage\overgrowth\overgrowth.dll
+
+      - name: Core tests
+        shell: pwsh
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Host test in real OBS (D3D11 compiles both effects; headless, WARP software GPU)
+        shell: pwsh
+        timeout-minutes: 150
+        env:
+          OG_NO_BUDGET: "1"   # WARP renders at hundreds of ms per frame: no 8 ms budget
+          HOST_CASES: ${{ github.event.inputs.cases || 'looks_render,looks_distinct,transition,resize' }}
+        run: |
+          $ws = $env:GITHUB_WORKSPACE
+          # keep crash/missing-dll dialogs from hanging the job
+          Add-Type -Namespace W -Name E -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetErrorMode(uint m);'
+          [W.E]::SetErrorMode(0x8003) | Out-Null
+          $env:OG_DATA = "$ws\build\stage\overgrowth\data"
+          Copy-Item build\Release\og_host_test.exe $env:OBS_BIN\
+          New-Item -ItemType Directory -Force "$ws\out\host" | Out-Null
+          Push-Location $env:OBS_BIN
+          .\og_host_test.exe "$ws\build\stage\overgrowth\overgrowth.dll" "$ws\out\host" $env:HOST_CASES 2>&1 |
+            Tee-Object -FilePath "$ws\out\host\host_test.log"
+          $code = $LASTEXITCODE
+          Pop-Location
+          Write-Host "--- effect compile times (fxc, first load) ---"
+          Select-String -Path "$ws\out\host\host_test.log" -Pattern "\[overgrowth\] compiled " |
+            Select-Object -First 2 | ForEach-Object { $_.Line }
+          exit $code
+
+      - name: Snapshots to PNG
+        if: success() || failure()
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          python -m pip install --quiet pillow
+          python -c "import glob,os; from PIL import Image; [Image.open(p).save(os.path.splitext(p)[0]+'.png') for p in glob.glob('out/host/*.ppm')]"
+
+      - name: Package
+        if: success() || failure()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force pkg | Out-Null
+          Copy-Item -Recurse build\stage\overgrowth pkg\
+          Copy-Item tools\install.ps1 pkg\
+          Compress-Archive -Path pkg\* -DestinationPath overgrowth-windows-x64.zip
+
+      - uses: actions/upload-artifact@v4
+        if: success() || failure()
+        continue-on-error: true   # a full artifact quota must not stop the release attach below
+        with:
+          name: overgrowth-windows-x64
+          path: overgrowth-windows-x64.zip
+          if-no-files-found: ignore
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        continue-on-error: true
+        with:
+          name: frames-windows
+          path: |
+            out/host/*.png
+            out/host/host_test.log
+          if-no-files-found: ignore
+
+      - name: Attach to release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: overgrowth-windows-x64.zip
