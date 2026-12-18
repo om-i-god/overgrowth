@@ -529,8 +529,12 @@ static void og_tick(void *data, float seconds)
 	og_flight_step(&f->flight, dt, &drive);
 
 	f->rim_boost = clampf(out.shimmer * p.music, 0.0f, 1.0f);
+	/* hit light: rises toward the hit with a ~40 ms one-pole (about 3 frames, never a one-frame jolt),
+	 * decays as before */
 	f->flash *= powf(0.85f, dt * 60.0f);
-	f->flash = fmaxf(f->flash, clampf(out.kick * p.music * 0.6f, 0.0f, 1.0f));
+	float hit = clampf(out.kick * p.music * 0.6f, 0.0f, 1.0f);
+	if (hit > f->flash)
+		f->flash += (hit - f->flash) * (1.0f - expf(-dt / 0.04f));
 	f->sway_time += dt * (1.0f + 1.2f * clampf(out.ripple, 0.0f, 1.0f) * p.music);
 	if (!isfinite(f->flash))
 		f->flash = 0.0f;
