@@ -1101,11 +1101,14 @@ static void case_deriv_orient(void)
 	const char *c = "deriv_orient";
 	enum { N = 64 };
 	int ok_x = 0, ok_y = 0, top = -1, bottom = -1, read = 0;
+	uint8_t mid[4] = {0};
 	char *err = NULL;
 	obs_enter_graphics();
 	gs_effect_t *e = gs_effect_create(DERIV_EFFECT, "og_deriv_orient.effect", &err);
 	gs_texrender_t *tr = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
 	gs_stagesurf_t *stage = gs_stagesurface_create(N, N, GS_RGBA);
+	gs_blend_state_push(); /* as the flight pass draws */
+	gs_enable_blending(false);
 	if (e && gs_texrender_begin(tr, N, N)) {
 		struct vec4 clear;
 		vec4_zero(&clear);
@@ -1125,11 +1128,13 @@ static void case_deriv_orient(void)
 					ok_x += px[0] > 127;
 					ok_y += px[2] > 127;
 				}
+			memcpy(mid, data + (size_t)(N / 2) * ls + N / 2 * 4, 4);
 			top = data[N / 2 * 4 + 1];
 			bottom = data[(size_t)(N - 1) * ls + N / 2 * 4 + 1];
 			gs_stagesurface_unmap(stage);
 		}
 	}
+	gs_blend_state_pop();
 	gs_stagesurface_destroy(stage);
 	gs_texrender_destroy(tr);
 	gs_effect_destroy(e);
@@ -1141,8 +1146,9 @@ static void case_deriv_orient(void)
 		return;
 	}
 	bfree(err);
-	printf("  ddx(uv.x) > 0 on %d/%d px, ddy(uv.y) > 0 on %d/%d px; uv.y at readback row 0 = %d/255, row %d = %d/255\n",
-	       ok_x, N * N, ok_y, N * N, top, N - 1, bottom);
+	printf("  ddx(uv.x) > 0 on %d/%d px, ddy(uv.y) > 0 on %d/%d px; uv.y at readback row 0 = %d/255, row %d = %d/255;"
+	       " centre RGBA %d %d %d %d\n",
+	       ok_x, N * N, ok_y, N * N, top, N - 1, bottom, mid[0], mid[1], mid[2], mid[3]);
 	if (!read || ok_x != N * N || ok_y != N * N || top > 8 || bottom < 247) {
 		printf("FAIL %s: want ddx(uv.x) and ddy(uv.y) > 0 everywhere and uv.y = 0 at the top row "
 		       "(else flip the relief's ddy sign in flight.effect on this backend)\n", c);
