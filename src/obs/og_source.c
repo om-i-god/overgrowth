@@ -377,7 +377,9 @@ static void *og_create(obs_data_t *settings, obs_source_t *source)
 	const char *fdt = getenv("OG_FIXED_DT"); /* host tests: a fixed frame time for every tick */
 	f->forced_dt = fdt && *fdt ? atof(fdt) : 0.0;
 	f->forced_dt = f->forced_dt > 0.0 && f->forced_dt <= 1.0 ? f->forced_dt : 0.0;
-	f->rng = (unsigned)(os_gettime_ns() ^ ((uintptr_t)f >> 4)) | 1u;
+	const char *seed = getenv("OG_SEED"); /* host tests: a reproducible auto-cycle sequence */
+	f->rng = seed && *seed ? ((unsigned)strtoul(seed, NULL, 10) | 1u)
+			       : ((unsigned)(os_gettime_ns() ^ ((uintptr_t)f >> 4)) | 1u);
 	f->listen = og_listen_create();
 	og_update(f, settings);
 	og_flight_init(&f->flight, f->want);

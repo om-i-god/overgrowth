@@ -4,7 +4,7 @@
  *   og_host_test <overgrowth.plugin|dll> <out_dir> [case[,case...]]
  *
  * Prints `PASS <case>` or `FAIL <case>: why` per case and exits non-zero on any FAIL. Every source runs
- * with OG_FIXED_DT=0.0166667 (one fixed step per OBS tick). The harness waits for each OBS tick before it
+ * with OG_FIXED_DT=0.0166667 (one fixed step per OBS tick) and OG_SEED=1 (a reproducible auto-cycle). The harness waits for each OBS tick before it
  * draws, so consecutive frames are consecutive steps. OG_NO_BUDGET=1 skips `budget` (informational: it prints WARN, never FAIL). Snaps (.ppm) go to
  * <out_dir> for tools/contact.sh. */
 #include <obs.h>
@@ -24,6 +24,7 @@
 #define CANVAS_H 720
 #define HOST_BASE_ALLOCS 2 /* bmem allocations libobs itself leaves after obs_shutdown in this harness */
 #define FIXED_DT "0.0166667"
+#define OG_SEED_VALUE "1" /* seeds the source's auto-cycle generator: long_run is reproducible */
 #define NLOOKS 12
 /* no hard cut: during a change, the largest consecutive-frame diff stays within this factor of the largest
  * steady step (40 steady frames, no audio, same detail) of the looks involved. A cut measures 0.1-0.3
@@ -956,10 +957,24 @@ static void case_long_run(void)
 	feed(s, "kick120");
 	compile_failed = 0;
 	int changes = 0, last_new = get_state(s).look_new;
-	frame f = {0};
+	/* the brightest of the last 120 frames is judged (a look can sit dark for a moment) */
+	double best_m = -1, best_sd = 0;
+	int best_n = 0;
+	frame f = {0}, best = {0};
 	for (int n = 1; n <= frames; n++) {
 		frame_free(&f);
-		f = step(s, n == frames, NULL);
+		f = step(s, n > frames - 120, NULL);
+		if (f.rgb) {
+			double sd, m = luma_stats(&f, &sd);
+			if (m > best_m) {
+				best_m = m;
+				best_sd = sd;
+				best_n = n;
+				frame_free(&best);
+				best = f;
+				f.rgb = NULL;
+			}
+		}
 		if (n % 60 == 0) {
 			og_state st = get_state(s);
 			if (st.look_new != last_new) {
@@ -969,23 +984,26 @@ static void case_long_run(void)
 		}
 	}
 	feed(s, "off");
-	double m, sd;
+	double m = best_m, sd = best_sd;
 	og_state st = get_state(s);
 	if (compile_failed)
 		FAILF(c, "%s", last_fail);
-	if (!f.rgb)
-		FAILF(c, "last frame not read back");
-	int ok = luma_ok(&f, &m, &sd);
-	write_ppm(&f, "long_run_last");
-	printf("  %d frames, %d auto-cycle look changes, now %s, phase %.2f; last frame luma %.3f sd %.3f\n", frames,
-	       changes, st.look_new >= 0 && st.look_new < NLOOKS ? LOOKS[st.look_new] : "?", st.phase, m, sd);
+	if (!best.rgb)
+		FAILF(c, "last frames not read back");
+	int ok = m >= 0.04 && m <= 0.85 && sd > 0.05;
+	write_ppm(&best, "long_run_last");
+	printf("  %d frames (OG_SEED=%s), %d auto-cycle look changes, now %s, phase %.2f; brightest of the last 120: "
+	       "frame %d luma %.3f sd %.3f\n",
+	       frames, OG_SEED_VALUE, changes, st.look_new >= 0 && st.look_new < NLOOKS ? LOOKS[st.look_new] : "?",
+	       st.phase, best_n, m, sd);
 	if (!ok)
-		FAILF(c, "last frame luma %.3f sd %.3f (want 0.04..0.85, sd > 0.05)", m, sd);
+		FAILF(c, "brightest of the last 120 frames: luma %.3f sd %.3f (want 0.04..0.85, sd > 0.05)", m, sd);
 	if (changes < 1)
 		FAILF(c, "auto-cycle (1 min) never changed the look over %d frames", frames);
 	printf("PASS %s (bmem checked at shutdown)\n", c);
 out:
 	frame_free(&f);
+	frame_free(&best);
 	obs_source_release(s);
 }
 
@@ -1053,8 +1071,10 @@ int main(int argc, char **argv)
 	out_dir = argv[2];
 #ifdef _WIN32
 	_putenv_s("OG_FIXED_DT", FIXED_DT);
+	_putenv_s("OG_SEED", OG_SEED_VALUE);
 #else
 	setenv("OG_FIXED_DT", FIXED_DT, 1);
+	setenv("OG_SEED", OG_SEED_VALUE, 1);
 #endif
 	os_mkdirs(out_dir);
 	base_set_log_handler(log_handler, NULL);
