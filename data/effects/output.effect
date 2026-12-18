@@ -1,0 +1,59 @@
+// Overgrowth output pass: light shafts streaming out of the portal, soft shoulder, film contrast,
+// grain and vignette. A line-for-line port of the OUT shader in
+// docs/superpowers/specs/look-reference.html. Everything here is symmetric about the centre, so
+// OBS's y-down uv needs no flip; gl_FragCoord becomes the pixel shader's POSITION input.
+
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform float time;
+uniform float shafts;   // light shaft amount (mockup PAR[4], crossfaded on the CPU)
+uniform float3 lightCol; // the look's light colour (palette entry 3)
+uniform float flash;    // hit light, 0..1
+
+sampler_state ogSampler {
+	Filter    = Linear;
+	AddressU  = Clamp;
+	AddressV  = Clamp;
+};
+
+struct VertData {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+VertData VSDefault(VertData v_in)
+{
+	VertData vert_out;
+	vert_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+	vert_out.uv  = v_in.uv;
+	return vert_out;
+}
+
+float h(float2 p){return frac(sin(dot(p,float2(12.9898,78.233)))*43758.5453);}
+
+float4 PSOutput(VertData v_in) : TARGET
+{
+ float2 vUv=v_in.uv;
+ float2 fc=v_in.pos.xy; // pixel coordinates (gl_FragCoord in the mockup)
+ float3 c=image.Sample(ogSampler,vUv).rgb;
+ // light shafts streaming out of the portal
+ float2 dir=float2(.5,.5)-vUv;float3 acc=float3(0.,0.,0.);float w=1.;
+ float j=h(fc+time)*.5;
+ for(int i=0;i<20;i++){float3 s=image.Sample(ogSampler,vUv+dir*(float(i)+j)/20.*.5).rgb;
+  float l=max(dot(s,float3(.3,.55,.15))-.42,0.);acc+=lightCol*l*w;w*=.92;}
+ c+=acc*(shafts*.12+flash*.08);              // a hit lifts the shafts
+ c=c*1.12/(1.+c*.22);                       // soft shoulder
+ c=lerp(c,c*c*(3.-2.*c),.25);                // a little film contrast
+ c+=(h(fc+frac(time)*97.)-.5)*.07;
+ float2 v=vUv-.5;c*=1.-dot(v,v)*.9;
+ return float4(c,1.);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSOutput(v_in);
+	}
+}
