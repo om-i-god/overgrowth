@@ -1,5 +1,5 @@
 /* The twelve looks: procedure pair, palette and look parameters, copied from
- * docs/superpowers/specs/look-reference.html (KA, KB, PB, PALS, PAR). */
+ * docs/superpowers/specs/look-reference.html (KA, KB, PB, PALS, PAR), except where a comment says so. */
 #include "og_looks.h"
 #include <string.h>
 
@@ -12,9 +12,12 @@ static const og_look LOOKS[OG_NLOOKS] = {
 	{"lichen", "Lichen Throat", 2, 0, 0.45f,
 	 {{C(20), C(17), C(11)}, {C(155), C(181), C(31)}, {C(209), C(84), C(28)}, {C(242), C(227), C(176)}},
 	 0.25f, 3.5f, 0.6f, 9.0f, 0.3f},
-	{"roots", "Root Choir", 3, 0, 0.45f,
+	/* tuned off the reference (Task 7): its mycelium layers barely show (ridged() rarely passes .8), so
+	 * runs of them sat near-black. More venation layers (.45 -> .6) and a wider amber glow
+	 * (sky .3 -> .55, fall 3.5 -> 2.2) lift the floor; the processes and palette are unchanged. */
+	{"roots", "Root Choir", 3, 0, 0.6f,
 	 {{C(7), C(6), C(5)}, {C(122), C(42), C(26)}, {C(233), C(220), C(192)}, {C(227), C(154), C(36)}},
-	 0.3f, 3.5f, 0.6f, 8.0f, 0.35f},
+	 0.55f, 2.2f, 0.6f, 8.0f, 0.35f},
 	{"tide", "Tide Glass", 4, 5, 0.45f,
 	 {{C(2), C(10), C(44)}, {C(31), C(69), C(255)}, {C(200), C(247), C(255)}, {C(255), C(92), C(122)}},
 	 0.25f, 3.5f, 0.65f, 7.0f, 0.4f},
@@ -30,7 +33,9 @@ static const og_look LOOKS[OG_NLOOKS] = {
 	{"oldgrowth", "Old Growth", 10, 12, 0.35f,
 	 {{C(12), C(8), C(5)}, {C(58), C(36), C(20)}, {C(143), C(179), C(57)}, {C(232), C(217), C(168)}},
 	 0.3f, 3.0f, 0.45f, 10.0f, 0.45f},
-	{"meadow", "Wildflower Meadow", 6, 13, 0.55f,
+	/* prob_b .55 -> .6 (Task 7): at .55 the layer sequence has runs of 7 grass-only layers (up to ~19 s
+	 * with no flower layer readable); at .6 the longest run is 6, so one of the 7 layers is always flowers */
+	{"meadow", "Wildflower Meadow", 6, 13, 0.6f,
 	 {{C(14), C(22), C(10)}, {C(52), C(104), C(34)}, {C(246), C(238), C(214)}, {C(255), C(190), C(60)}},
 	 0.7f, 2.2f, 0.35f, 8.0f, 0.9f},
 	{"poppy", "Poppy Fall", 14, 15, 0.3f,

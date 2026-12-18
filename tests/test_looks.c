@@ -22,7 +22,10 @@ int main(void)
 	const og_look *b = og_look_get(11);
 	CHECK(b && b->proc_a == 17 && b->proc_b == 17 && b->prob_b == 0.f, "bluebonnet procs");
 	CHECK(og_look_get(4) && near(og_look_get(4)->feedback, 0.3f), "grass feedback");
-	CHECK(og_look_get(8) && og_look_get(8)->proc_b == 13 && near(og_look_get(8)->prob_b, 0.55f), "meadow");
+	CHECK(og_look_get(8) && og_look_get(8)->proc_b == 13 && near(og_look_get(8)->prob_b, 0.6f), "meadow");
+	const og_look *r = og_look_get(2);
+	CHECK(r && r->proc_a == 3 && r->proc_b == 0 && near(r->prob_b, 0.6f) && near(r->sky, 0.55f) && near(r->fall, 2.2f),
+	      "roots (tuned: more venation, wider glow)");
 
 	for (int i = 0; i < OG_NLOOKS; i++) {
 		const og_look *l = og_look_get(i);

@@ -1,6 +1,7 @@
 // Overgrowth flight pass: seven grown layers flying toward the camera, plus feedback.
 // A line-for-line port of the SIM shader in docs/superpowers/specs/look-reference.html
-// (the approved look). Differences from the mockup are only the ones the port needs:
+// (the approved look). Differences from the mockup are the ones the port needs, plus the
+// Task 7 look tuning marked in place (bluebonnet floret count):
 //  - GLSL -> OBS effect spelling (float*, lerp, frac, atan2, ddx/ddy, texture.Sample).
 //  - Matrices written out as float2 maths (GLSL mat2 constructors are column-major).
 //  - Per-look state (palettes, processes, probabilities, parameters) comes in as uniforms;
@@ -290,7 +291,9 @@ float2 process(int k,float2 q,float s,float t){
    float u=clamp((rho-tip)/(root-tip),0.,1.);
    float f=frac(a)-.5+sin(t*.8+i*.37)*.22*(1.-u)*(1.-u)+(hb-.5)*.25;
    float wdt=.36*smoothstep(0.,.3,u);
-   float fl=frac(rho*13.+hb*7.)-.5;
+   // 9 florets per unit (the mockup's 13): rounder, larger florets read as flower spikes, not a
+   // warp starfield of fine beads, at speed 2 (Task 7 tuning; colours unchanged)
+   float fl=frac(rho*9.+hb*7.)-.5;
    float floret=smoothstep(.5,.38,length(float2(f/max(wdt,.02),fl*1.4)));
    float stem=smoothstep(.07,.03,abs(f))*step(tip,rho);
    float m=max(floret*step(tip,rho)*step(u,.72),stem);

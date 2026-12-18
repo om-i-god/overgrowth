@@ -1086,6 +1086,8 @@ static void case_sweep(void)
 	const char *look = getenv("OG_SWEEP_LOOK") ? getenv("OG_SWEEP_LOOK") : "roots";
 	int frames = getenv("OG_SWEEP_FRAMES") ? atoi(getenv("OG_SWEEP_FRAMES")) : 3600;
 	int fed = getenv("OG_SWEEP_AUDIO") && atoi(getenv("OG_SWEEP_AUDIO"));
+	/* OG_SWEEP_SNAP=n: also snap every n-th frame (sweep_<look>_f<frame>.ppm), e.g. 1 for a motion strip */
+	int snap_every = getenv("OG_SWEEP_SNAP") ? atoi(getenv("OG_SWEEP_SNAP")) : 0;
 	obs_data_t *x = obs_data_create();
 	obs_data_set_int(x, "music", 100);
 	if (getenv("OG_SWEEP_SPEED"))
@@ -1097,8 +1099,14 @@ static void case_sweep(void)
 	int low = 0, n30 = 0;
 	double lmin = 1, lmax = 0;
 	for (int n = 1; n <= frames; n++) {
-		frame f = step(s, n % 30 == 0, NULL);
-		if (f.rgb) {
+		int snap = snap_every > 0 && n % snap_every == 0;
+		frame f = step(s, n % 30 == 0 || snap, NULL);
+		if (f.rgb && snap) {
+			char nm[64];
+			snprintf(nm, sizeof(nm), "sweep_%s_f%05d", look, n);
+			write_ppm(&f, nm);
+		}
+		if (f.rgb && n % 30 == 0) {
 			double sd, m = luma_stats(&f, &sd);
 			int bad = !(m >= 0.04 && m <= 0.85 && sd > 0.05);
 			low += bad;
