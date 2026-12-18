@@ -338,7 +338,9 @@ float3 flight_layer(float4 Ly,float2 p,float3 col,float3 fog){
   prB=process(kB,q,s,swayTime);
   if(front>=1.) m=1.;
   else{
-   float ff=front*4.2-.2;
+   // 4.6 (not the mockup's 4.2): at front -> 1 the band ff-.35 = 4.05 clears the grow mask's
+   // reach (gf <= 4.0), so m is already 1 wherever the layer shows: no pop when front hits 1
+   float ff=front*4.6-.2;
    m=smoothstep(ff,ff-.35,(rho-R)+.9*fbm(q*1.2+s*2.+7.));
   }
  }
@@ -355,7 +357,9 @@ float3 flight_layer(float4 Ly,float2 p,float3 col,float3 fog){
  // relief, lit from the light at the end of the tunnel
  float hgt=clamp(pr.x,-1.,1.5)*pr.y;
  float2 dd=float2(ddx(hgt),-ddy(hgt)); // ddy runs down the screen in OBS; the mockup's ran up
- float3 n=normalize(float3(-dd*bump,1.));
+ // relief scaled to the mockup's 300 px canvas height (derivatives are per pixel), so the
+ // approved relief holds at 720p and 1080p; identical to the mockup at 300 px
+ float3 n=normalize(float3(-dd*(bump*res.y/300.),1.));
  float3 L=normalize(float3(-p*.8,.6));
  float sh=.5+.75*max(dot(n,L),0.);
  float v=pr.x;
