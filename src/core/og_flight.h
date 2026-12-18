@@ -24,10 +24,15 @@ typedef struct og_flight {
 	double change_phase;    /* phase at the last change */
 	float since_change, trans_dur;
 	float push_eased; /* private: one-pole eased push (tau 0.6 s) */
+	int pending;           /* a look asked for during a transition, -1 none: runs when it completes */
+	float pending_dur;     /* that request's transition time */
 } og_flight;
 
 void og_flight_init(og_flight *f, int look);
-void og_flight_set_look(og_flight *f, int look, float trans_seconds); /* clamps trans to 2..8 s */
+/* Clamps trans to 2..8 s. Deferred, latest wins: during a transition a request waits (a newer one
+ * replaces it, one equal to look_new cancels it) and starts as soon as the current transition
+ * completes, so at most two looks are on screen and the crossfade never jumps. */
+void og_flight_set_look(og_flight *f, int look, float trans_seconds);
 void og_flight_step(og_flight *f, float dt, const og_drive *in);      /* dt clamped to 0..0.1 */
 void og_flight_layers(const og_flight *f, og_layer out[OG_NLAYERS]);  /* out[j], j = 0 nearest */
 float og_flight_mix(const og_flight *f); /* crossfade 0..1 = since_change / trans_dur, 1 when idle */

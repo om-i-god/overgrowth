@@ -4,7 +4,7 @@
 set -e
 cd "$(dirname "$0")/.."
 { [ -d deps/obs-studio ] && [ -d deps/simde ]; } || sh tools/fetch-deps.sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release >/dev/null
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOVERGROWTH_BUILD_PLUGIN=ON >/dev/null
 cmake --build build -j2 --target overgrowth
 # the bundle copies data files but never removes ones deleted from data/
 rsync -a --delete data/ build/overgrowth.plugin/Contents/Resources/

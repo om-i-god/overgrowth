@@ -20,6 +20,8 @@ void og_flight_init(og_flight *f, int look)
 	f->trans_dur = 4.0f;
 	f->since_change = f->trans_dur;
 	f->push_eased = 0;
+	f->pending = -1;
+	f->pending_dur = 4.0f;
 }
 
 int og_flight_transitioning(const og_flight *f)
@@ -34,18 +36,29 @@ float og_flight_mix(const og_flight *f)
 	return clampf(f->since_change / f->trans_dur, 0.0f, 1.0f);
 }
 
-void og_flight_set_look(og_flight *f, int look, float trans_seconds)
+static void og_flight_start(og_flight *f, int look, float trans_seconds)
 {
-	if (look < 0 || look >= OG_NLOOKS || look == f->look_new)
-		return;
-	if (og_flight_transitioning(f) && og_flight_mix(f) >= 0.5f)
-		f->look_old = f->look_new;
-	else if (!og_flight_transitioning(f))
-		f->look_old = f->look_new;
+	f->look_old = f->look_new;
 	f->look_new = look;
 	f->trans_dur = clampf(trans_seconds, 2.0f, 8.0f);
 	f->since_change = 0;
 	f->change_phase = f->phase;
+}
+
+void og_flight_set_look(og_flight *f, int look, float trans_seconds)
+{
+	if (look < 0 || look >= OG_NLOOKS)
+		return;
+	if (og_flight_transitioning(f)) {
+		/* deferred, latest wins; asking for the look already growing cancels the wait */
+		f->pending = look == f->look_new ? -1 : look;
+		f->pending_dur = trans_seconds;
+		return;
+	}
+	f->pending = -1;
+	if (look == f->look_new)
+		return;
+	og_flight_start(f, look, trans_seconds);
 }
 
 void og_flight_step(og_flight *f, float dt, const og_drive *in)
@@ -64,6 +77,10 @@ void og_flight_step(og_flight *f, float dt, const og_drive *in)
 		if (f->since_change >= f->trans_dur) {
 			f->since_change = f->trans_dur;
 			f->look_old = f->look_new;
+			int next = f->pending;
+			f->pending = -1;
+			if (next >= 0 && next != f->look_new)
+				og_flight_start(f, next, f->pending_dur);
 		}
 	}
 }

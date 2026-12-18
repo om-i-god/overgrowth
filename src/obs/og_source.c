@@ -8,7 +8,9 @@
  *    video_tick applies it to the flight with og_flight_set_look.
  *  - video_tick and video_render run on the graphics thread and own the flight, the audio-derived
  *    light values and the render targets. og_state reads a snapshot published under mu.
- *  - show/activate set an atomic flag; render clears both feedback buffers. */
+ *  - show/activate set an atomic flag; render clears both feedback buffers if it has not drawn for over
+ *    2 ticks (stale trails), never a warm buffer.
+ *  - A look from a hotkey or auto-cycle is written back to the `look` setting by a UI-thread task. */
 #include <obs-module.h>
 #include <util/bmem.h>
 #include <util/dstr.h>
@@ -60,7 +62,8 @@ struct og_source {
 		double phase;
 	} pub;
 	volatile long width, height; /* get_width/get_height, any thread */
-	volatile long clear_req;      /* show/activate: clear the feedback buffers */
+	volatile long clear_req;      /* show/activate: clear the feedback buffers if they went cold */
+	volatile long writeback_queued; /* a writeback of the `look` setting is queued on the UI thread */
 
 	og_hotkey hk[OG_NHOTKEYS];
 
@@ -70,7 +73,8 @@ struct og_source {
 	float sway_time, flash, rim_boost;
 	double cycle_t; /* seconds since the last look change (auto-cycle) */
 	unsigned rng;
-	unsigned long long tick_seq, stepped_seq;
+	int applied; /* the last `want` handed to the flight */
+	unsigned long long tick_seq, stepped_seq, rendered_seq;
 	int stepped_once;
 
 	gs_effect_t *flight_eff, *out_eff;
@@ -349,6 +353,8 @@ static void *og_create(obs_data_t *settings, obs_source_t *source)
 	f->self = source;
 	pthread_mutex_init(&f->mu, NULL);
 	f->look_seen = -1;
+	for (int i = 0; i < OG_NHOTKEYS; i++)
+		f->hk[i].id = OBS_INVALID_HOTKEY_ID;
 	const char *fdt = getenv("OG_FIXED_DT"); /* host tests: a fixed frame time for every tick */
 	f->forced_dt = fdt && *fdt ? atof(fdt) : 0.0;
 	f->forced_dt = f->forced_dt > 0.0 && f->forced_dt <= 1.0 ? f->forced_dt : 0.0;
@@ -356,6 +362,7 @@ static void *og_create(obs_data_t *settings, obs_source_t *source)
 	f->listen = og_listen_create();
 	og_update(f, settings);
 	og_flight_init(&f->flight, f->want);
+	f->applied = f->want;
 	og_publish(f);
 
 	obs_enter_graphics();
@@ -413,6 +420,39 @@ static void og_show(void *data)
 
 /* ------------------------------------------------------------------------------------------- tick */
 
+typedef struct og_writeback_ctx {
+	obs_weak_source_t *weak;
+} og_writeback_ctx;
+
+/* UI thread (where the settings are edited): the `look` setting follows a hotkey / auto-cycle look */
+static void og_writeback_task(void *param)
+{
+	og_writeback_ctx *ctx = param;
+	obs_source_t *src = obs_weak_source_get_source(ctx->weak);
+	if (src) {
+		og_source *f = obs_obj_get_data(src);
+		if (f) {
+			os_atomic_set_long(&f->writeback_queued, 0); /* a later change queues again */
+			pthread_mutex_lock(&f->mu);
+			int want = f->want;
+			pthread_mutex_unlock(&f->mu);
+			const og_look *l = og_look_get(want);
+			obs_data_t *st = obs_source_get_settings(src);
+			if (l && st) {
+				obs_data_set_string(st, "look", l->id);
+				pthread_mutex_lock(&f->mu);
+				f->look_seen = want;
+				pthread_mutex_unlock(&f->mu);
+			}
+			obs_data_release(st);
+			obs_source_update_properties(src);
+		}
+		obs_source_release(src);
+	}
+	obs_weak_source_release(ctx->weak);
+	bfree(ctx);
+}
+
 static void og_tick(void *data, float seconds)
 {
 	og_source *f = data;
@@ -424,30 +464,43 @@ static void og_tick(void *data, float seconds)
 	pthread_mutex_lock(&f->mu);
 	og_params p = f->params;
 	int want = f->want;
+	int from_setting = want == f->look_seen;
 	pthread_mutex_unlock(&f->mu);
 
-	/* a look asked for (setting or hotkey) wins; otherwise auto-cycle: after N minutes on one look, a
-	 * random other one */
-	if (want != f->flight.look_new && want >= 0 && want < OG_NLOOKS) {
+	/* a new request (setting or hotkey) goes to the flight once (it defers it while a transition runs,
+	 * latest wins); otherwise auto-cycle: after N minutes, a random look other than the current one */
+	int applied = 0;
+	if (want != f->applied && want >= 0 && want < OG_NLOOKS) {
 		og_flight_set_look(&f->flight, want, p.transition);
+		f->applied = want;
 		f->cycle_t = 0.0;
+		applied = !from_setting;
 	} else if (p.autocycle_min > 0) {
 		f->cycle_t += dt;
 		if (f->cycle_t >= p.autocycle_min * 60.0) {
 			int r = (int)(og_rand(f) % (OG_NLOOKS - 1));
-			int next = r >= f->flight.look_new ? r + 1 : r;
+			int next = r >= want ? r + 1 : r;
 			pthread_mutex_lock(&f->mu);
 			if (f->want == want) /* a hotkey since the copy above wins (applied next tick) */
 				f->want = next;
 			else
 				next = -1;
 			pthread_mutex_unlock(&f->mu);
-			if (next >= 0)
+			if (next >= 0) {
 				og_flight_set_look(&f->flight, next, p.transition);
+				f->applied = next;
+				applied = 1;
+			}
 			f->cycle_t = 0.0;
 		}
 	} else {
 		f->cycle_t = 0.0;
+	}
+	/* a look that did not come from the setting: write it back so Properties shows it */
+	if (applied && !os_atomic_set_long(&f->writeback_queued, 1)) {
+		og_writeback_ctx *ctx = bmalloc(sizeof(*ctx));
+		ctx->weak = obs_source_get_weak_source(f->self);
+		obs_queue_task(OBS_TASK_UI, og_writeback_task, ctx, false);
 	}
 
 	og_listen_out out;
@@ -588,7 +641,9 @@ static void og_render(void *data, gs_effect_t *unused)
 		if (!og_make_targets(f, w, h))
 			return;
 		force = 1;
-	} else if (os_atomic_set_long(&f->clear_req, 0)) {
+	} else if (os_atomic_set_long(&f->clear_req, 0) && f->tick_seq - f->rendered_seq > 2) {
+		/* shown again after a while: the trails are stale. A warm buffer (a studio-mode transition
+		 * activating a source already drawn in preview) keeps its trails. */
 		og_clear_tr(f->fb[0], w, h);
 		og_clear_tr(f->fb[1], w, h);
 		force = 1;
@@ -617,6 +672,8 @@ static void og_render(void *data, gs_effect_t *unused)
 		}
 		gs_blend_state_pop();
 	}
+
+	f->rendered_seq = f->tick_seq;
 
 	gs_texture_t *img = gs_texrender_get_texture(f->fb[f->fb_read]);
 	if (!img)

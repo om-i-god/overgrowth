@@ -127,6 +127,7 @@ static void born_new(void)
 	CHECK(saw, "never saw a born-new layer");
 }
 
+/* deferred, latest wins: presses during a transition wait; the latest one runs when it completes */
 static void rapid_changes_two_looks(void)
 {
 	og_flight f;
@@ -136,12 +137,69 @@ static void rapid_changes_two_looks(void)
 		og_flight_set_look(&f, k, 4.0f);
 		for (int i = 0; i < 6; i++) {
 			og_flight_step(&f, DT, &d);
-			CHECK(f.look_old >= 0 && f.look_old < OG_NLOOKS, "old %d", f.look_old);
-			CHECK(f.look_new == k, "new %d", f.look_new);
+			CHECK(f.look_old == 0 && f.look_new == 1, "two looks only: %d %d", f.look_old, f.look_new);
 		}
 	}
-	run(&f, (int)(8.1f * 60), d);
-	CHECK(f.look_old == 10 && f.look_new == 10, "end %d %d", f.look_old, f.look_new);
+	float remaining = f.trans_dur - f.since_change;
+	int n = (int)ceilf((remaining + 4.0f + 0.1f) * 60.0f);
+	int i = 0;
+	for (; i < n && !(f.look_old == 10 && f.look_new == 10); i++)
+		og_flight_step(&f, DT, &d);
+	CHECK(f.look_old == 10 && f.look_new == 10, "end %d %d after %d steps", f.look_old, f.look_new, i);
+	/* the deferred one ran straight after the first: 1 -> 10, never through 2..9 */
+	CHECK(f.pending == -1, "pending %d", f.pending);
+}
+
+/* over a spam of requests: the mix never falls except back to 0 exactly when a transition completes
+ * and the next starts, and each layer's front only grows within a transition */
+static void deferred_no_jump(void)
+{
+	og_flight f;
+	og_flight_init(&f, 4);
+	og_drive d = {2.5f, 0, 0, 0};
+	float seen_front[997];
+	for (int i = 0; i < 997; i++)
+		seen_front[i] = -1.0f;
+	float prev_mix = og_flight_mix(&f);
+	int prev_new = f.look_new, prev_old = f.look_old;
+	double prev_cp = f.change_phase;
+	int starts = 0;
+	unsigned rng = 12345u;
+	for (int step = 0; step < 60 * 40; step++) {
+		if (step < 60 * 20 && step % 5 == 0) { /* a request every 1/12 s for 20 s */
+			rng = rng * 1664525u + 1013904223u;
+			og_flight_set_look(&f, (int)((rng >> 16) % OG_NLOOKS), 2.0f + (float)((rng >> 8) % 7));
+		}
+		og_flight_step(&f, DT, &d);
+		float mix = og_flight_mix(&f);
+		int started = f.change_phase != prev_cp || f.look_new != prev_new;
+		if (started) {
+			starts++;
+			/* a new transition starts only from a completed one: the old look is the previous new */
+			CHECK(f.look_old == prev_new, "start from %d, was %d->%d", f.look_old, prev_old, prev_new);
+			CHECK(f.since_change <= DT + 1e-5f, "start mid-way %f", f.since_change);
+			for (int i = 0; i < 997; i++)
+				seen_front[i] = -1.0f;
+		} else {
+			CHECK(mix >= prev_mix - 1e-6f, "mix fell %f -> %f at %d", prev_mix, mix, step);
+			CHECK(f.look_old == prev_old || f.look_old == f.look_new, "old changed %d -> %d", prev_old, f.look_old);
+		}
+		og_layer o[OG_NLAYERS];
+		og_flight_layers(&f, o);
+		for (int j = 0; j < OG_NLAYERS; j++) {
+			int sid = (int)o[j].seed_id;
+			if (og_flight_transitioning(&f) && seen_front[sid] >= 0.0f)
+				CHECK(o[j].front >= seen_front[sid] - 1e-6f, "front fell %f -> %f (seed %d)", seen_front[sid],
+				      o[j].front, sid);
+			seen_front[sid] = o[j].front;
+		}
+		prev_mix = mix;
+		prev_new = f.look_new;
+		prev_old = f.look_old;
+		prev_cp = f.change_phase;
+	}
+	CHECK(starts >= 2, "starts %d", starts);
+	CHECK(!og_flight_transitioning(&f) && f.pending == -1, "not settled");
 }
 
 static void same_look_ignored(void)
@@ -178,8 +236,10 @@ static void trans_clamped(void)
 	og_flight_init(&f, 0);
 	og_flight_set_look(&f, 1, 0.5f);
 	CHECK(f.trans_dur == 2.0f, "lo %f", f.trans_dur);
-	og_flight_set_look(&f, 2, 30.0f);
-	CHECK(f.trans_dur == 8.0f, "hi %f", f.trans_dur);
+	og_flight_set_look(&f, 2, 30.0f); /* deferred: starts when the first completes */
+	og_drive d = {1, 0, 0, 0};
+	run(&f, 2 * 60 + 2, d);
+	CHECK(f.look_new == 2 && f.trans_dur == 8.0f, "hi %d %f", f.look_new, f.trans_dur);
 }
 
 int main(void)
@@ -192,6 +252,7 @@ int main(void)
 	transition_fronts();
 	born_new();
 	rapid_changes_two_looks();
+	deferred_no_jump();
 	same_look_ignored();
 	phase_hours_ids_wrap();
 	trans_clamped();
