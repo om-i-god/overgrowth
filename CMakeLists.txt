@@ -115,5 +115,8 @@ if(OVERGROWTH_BUILD_PLUGIN AND WIN32)
 endif()
 
 
-# The plugin target (src/obs/*.c) is added with the OBS source in a later task:
-#   if(OG_OBS_OK) og_obs_module(overgrowth data src/obs/...) endif()
+# the OBS plugin: src/obs/*.c + og_core -> build/overgrowth.plugin (macOS) / build/stage/overgrowth (Windows)
+if(OG_OBS_OK)
+  file(GLOB OG_OBS_SRC CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/src/obs/*.c")
+  og_obs_module(overgrowth data ${OG_OBS_SRC})
+endif()
