@@ -89,6 +89,11 @@ It copies `overgrowth\` (the plugin and its effects) into
 `C:\ProgramData\obs-studio\plugins\overgrowth`. Restart OBS, then **Sources > + > Overgrowth**. The
 build targets OBS 33.
 
+On Windows, Direct3D compiles Overgrowth's main shader the first time an Overgrowth source is created
+in an OBS session (when you add one, or when OBS starts with one in a scene). That takes a while, a
+minute or more depending on the CPU, and OBS waits for it; later sources in the same session start at
+once.
+
 ## Building
 
 macOS, with OBS installed in `/Applications`:

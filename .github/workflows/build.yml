@@ -10,7 +10,7 @@ on:
       cases:
         description: "Host test cases to run, comma-separated"
         required: false
-        default: "looks_render,looks_distinct,transition,resize"
+        default: "deriv_orient,looks_render,looks_distinct,transition,resize"
 
 env:
   OBS_VERSION: "33.0.1"
@@ -71,7 +71,7 @@ jobs:
         timeout-minutes: 150
         env:
           OG_NO_BUDGET: "1"   # WARP renders at hundreds of ms per frame: no 8 ms budget
-          HOST_CASES: ${{ github.event.inputs.cases || 'looks_render,looks_distinct,transition,resize' }}
+          HOST_CASES: ${{ github.event.inputs.cases || 'deriv_orient,looks_render,looks_distinct,transition,resize' }}
         run: |
           $ws = $env:GITHUB_WORKSPACE
           # keep crash/missing-dll dialogs from hanging the job

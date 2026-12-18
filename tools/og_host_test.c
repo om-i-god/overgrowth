@@ -1082,6 +1082,76 @@ out:
 	frame_free(&b);
 }
 
+/* deriv_orient: the screen-space derivative convention the flight pass's relief relies on, on this backend.
+ * A 64x64 test effect drawn the way the flight pass is drawn (texrender, gs_ortho, gs_draw_sprite) writes
+ * R = ddx(uv.x) > 0, G = uv.y, B = ddy(uv.y) > 0. flight.effect negates ddy because ddy runs along +uv.y
+ * (down the picture, as OBS's uv has y = 0 at the top); that holds on a backend when B is set everywhere
+ * and readback row 0 (the top) has uv.y near 0. */
+static const char DERIV_EFFECT[] =
+	"uniform float4x4 ViewProj;\n"
+	"struct VertData { float4 pos : POSITION; float2 uv : TEXCOORD0; };\n"
+	"VertData VSDefault(VertData v_in) { VertData o; o.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);"
+	" o.uv = v_in.uv; return o; }\n"
+	"float4 PSDeriv(VertData v_in) : TARGET { return float4(ddx(v_in.uv.x) > 0.0 ? 1.0 : 0.0, v_in.uv.y,"
+	" ddy(v_in.uv.y) > 0.0 ? 1.0 : 0.0, 1.0); }\n"
+	"technique Draw { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSDeriv(v_in); } }\n";
+
+static void case_deriv_orient(void)
+{
+	const char *c = "deriv_orient";
+	enum { N = 64 };
+	int ok_x = 0, ok_y = 0, top = -1, bottom = -1, read = 0;
+	char *err = NULL;
+	obs_enter_graphics();
+	gs_effect_t *e = gs_effect_create(DERIV_EFFECT, "og_deriv_orient.effect", &err);
+	gs_texrender_t *tr = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+	gs_stagesurf_t *stage = gs_stagesurface_create(N, N, GS_RGBA);
+	if (e && gs_texrender_begin(tr, N, N)) {
+		struct vec4 clear;
+		vec4_zero(&clear);
+		gs_clear(GS_CLEAR_COLOR, &clear, 0, 0);
+		gs_ortho(0.0f, (float)N, 0.0f, (float)N, -100.0f, 100.0f);
+		while (gs_effect_loop(e, "Draw"))
+			gs_draw_sprite(NULL, 0, N, N);
+		gs_texrender_end(tr);
+		gs_stage_texture(stage, gs_texrender_get_texture(tr));
+		uint8_t *data;
+		uint32_t ls;
+		if (gs_stagesurface_map(stage, &data, &ls)) {
+			read = 1;
+			for (int y = 0; y < N; y++)
+				for (int x = 0; x < N; x++) {
+					const uint8_t *px = data + (size_t)y * ls + x * 4;
+					ok_x += px[0] > 127;
+					ok_y += px[2] > 127;
+				}
+			top = data[N / 2 * 4 + 1];
+			bottom = data[(size_t)(N - 1) * ls + N / 2 * 4 + 1];
+			gs_stagesurface_unmap(stage);
+		}
+	}
+	gs_stagesurface_destroy(stage);
+	gs_texrender_destroy(tr);
+	gs_effect_destroy(e);
+	obs_leave_graphics();
+	if (!e) {
+		printf("FAIL %s: test effect did not compile: %s\n", c, err ? err : "(no message)");
+		fails++;
+		bfree(err);
+		return;
+	}
+	bfree(err);
+	printf("  ddx(uv.x) > 0 on %d/%d px, ddy(uv.y) > 0 on %d/%d px; uv.y at readback row 0 = %d/255, row %d = %d/255\n",
+	       ok_x, N * N, ok_y, N * N, top, N - 1, bottom);
+	if (!read || ok_x != N * N || ok_y != N * N || top > 8 || bottom < 247) {
+		printf("FAIL %s: want ddx(uv.x) and ddy(uv.y) > 0 everywhere and uv.y = 0 at the top row "
+		       "(else flip the relief's ddy sign in flight.effect on this backend)\n", c);
+		fails++;
+		return;
+	}
+	printf("PASS %s\n", c);
+}
+
 /* sweep (diagnostic, only when named): luma and sd every 30 frames of one look (OG_SWEEP_LOOK, default
  * roots) over OG_SWEEP_FRAMES (default 3600), with the kick pattern when OG_SWEEP_AUDIO=1, at OG_SWEEP_SPEED */
 static void case_sweep(void)
@@ -1230,7 +1300,8 @@ int main(int argc, char **argv)
 	static const struct {
 		const char *name;
 		void (*fn)(void);
-	} cases[] = {{"looks_render", case_looks_render},
+	} cases[] = {{"deriv_orient", case_deriv_orient},
+		     {"looks_render", case_looks_render},
 		     {"looks_distinct", case_looks_distinct},
 		     {"earlyout_equiv", case_earlyout_equiv},
 		     {"transition", case_transition},
