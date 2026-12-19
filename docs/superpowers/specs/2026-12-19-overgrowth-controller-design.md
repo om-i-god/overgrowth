@@ -108,3 +108,28 @@ release; pressed together they are the hand-off chord (with Recur) and do nothin
 Exact easing constants within the ranges above, the steer range (keep the vanishing point inside
 the middle ~60 % of the frame), speed bend range (≈0.25×–2.5×), roll range (±~35°), the drift floor,
 and the label wording on Recur's PAD page.
+
+## Builder-check answers (designer's calls)
+
+1. **Own-reader thread:** a dedicated SDL thread in `og_gamepad` (Overgrowth has no Qt and OBS has
+   no repeating UI timer). SDL_Init(GAMEPAD), event pump and pad open/close all on that one thread;
+   8 ms with a pad, 500 ms without. It calls the same thread-safe entry points as the procs
+   (targets under the source's mutex); settings writes still go through OBS_TASK_UI. Clean join on
+   module unload. A `tools/og_pad_probe.c` confirms on macOS that pads are seen off the main thread.
+2. **Frontend API:** Overgrowth links obs-frontend-api (Recur already does) for Studio Mode's program
+   scene; outside Studio Mode, the current scene, then the first Overgrowth source showing.
+3. **Start order:** the own reader starts at `OBS_FRONTEND_EVENT_FINISHED_LOADING`, never at
+   post-load, so every module has registered by then.
+4. **Ownership is live:** `pad_owner` answers "recur" only while Recur's SDL gamepad is initialised and
+   pumping, "" otherwise. Overgrowth's reader checks it before opening and every 500 ms; while the
+   answer is "recur" it keeps no pad open (closing one if it had it).
+5. **Steer and roll in the shader:** parallax-correct: the vanishing-point offset is applied to `p`
+   scaled by each layer's depth (deep layers shift most), roll rotates `p` about the shifted centre.
+   Early-out bounds widen by the steer magnitude; `earlyout_equiv` gains a steered + rolled case.
+6. **Keep / Home:** new persisted settings `steer_x`, `steer_y` (−1..1, default 0, sliders in the
+   properties) and the existing Speed. Keep writes them; Home glides every bend back to them.
+7. **Speed:** the bend multiplies the Speed setting (0.25×–2.5×); the effective rate is clamped to
+   [0.1 × setting, 7.5 × base]; D-pad ▲▼ steps Speed by 0.25 within 0.25–3.0. The ≤5 %/step bound
+   holds for the eased bend.
+8. **Naming / chord:** `surge` / `trails` are Overgrowth's names on purpose. On both paths SELECT and
+   START act on release, and a SELECT+START chord suppresses both release actions.
