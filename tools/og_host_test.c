@@ -21,6 +21,7 @@
 #include <math.h>
 #include "core/og_world.h"
 #include "obs/og_pixel.h"
+#include "obs/og_migrate.h"
 
 #define OBS_APP "/Applications/OBS.app/Contents"
 #define CANVAS_W 1280
@@ -774,6 +775,54 @@ static void case_audio(void)
 out:;
 }
 
+/* migrate: og_migrate (src/obs/og_migrate.h, what the source runs at create) on obs_data blobs */
+static void case_migrate(void)
+{
+	const char *c = "migrate";
+	static const struct {
+		const char *look; /* NULL: no user value */
+		int ac;           /* -1: no user value */
+		const char *place; /* the place after migration (default "old_growth" when no user value is set) */
+	} T[] = {{"tide", -1, "dunes"},       {"tide", 0, "dunes"},       {"tide", 3, "journey"},
+		 {NULL, 3, "journey"},        {NULL, 0, "old_growth"},     {NULL, -1, "old_growth"},
+		 {"iris", 0, "meadow"},       {"nope", 0, "old_growth"},   {"frost", 2, "journey"}};
+	int bad = 0;
+	for (size_t i = 0; i < sizeof(T) / sizeof(T[0]); i++) {
+		obs_data_t *st = obs_data_create();
+		obs_data_set_default_string(st, "place", "old_growth");
+		if (T[i].look)
+			obs_data_set_string(st, "look", T[i].look);
+		if (T[i].ac >= 0)
+			obs_data_set_int(st, "autocycle_min", T[i].ac);
+		og_migrate(st);
+		const char *p = obs_data_get_string(st, "place");
+		int left = obs_data_has_user_value(st, "look") || obs_data_has_user_value(st, "autocycle_min");
+		/* a second run is a no-op */
+		char *j1 = bstrdup(obs_data_get_json(st));
+		og_migrate(st);
+		int same = !strcmp(j1, obs_data_get_json(st));
+		bfree(j1);
+		printf("  look %-6s autocycle %2d -> place %-10s old keys left %d, second run no-op %d\n",
+		       T[i].look ? T[i].look : "-", T[i].ac, p, left, same);
+		if (strcmp(p, T[i].place) || left || !same)
+			bad++;
+		obs_data_release(st);
+	}
+	/* a user place is never overwritten */
+	obs_data_t *st = obs_data_create();
+	obs_data_set_string(st, "place", "alpine");
+	obs_data_set_string(st, "look", "tide");
+	obs_data_set_int(st, "autocycle_min", 5);
+	og_migrate(st);
+	if (strcmp(obs_data_get_string(st, "place"), "alpine") || obs_data_has_user_value(st, "look"))
+		bad++;
+	obs_data_release(st);
+	if (bad)
+		FAILF(c, "%d migration case(s) wrong", bad);
+	printf("PASS %s\n", c);
+out:;
+}
+
 /* compile (runs only when named; CI's default case list names it): compiles data/effects/pixel.effect directly (no source), logging
  * "[overgrowth] compiled pixel.effect in <ms> ms" (gs_effect_create: fxc on D3D11; on OpenGL the GLSL is
  * compiled there and linked at the first draw, logged separately), then draws both techniques once: Draw at
@@ -873,7 +922,8 @@ static void case_compile(void)
 		printf("[overgrowth] compile failed: pixel.effect: %s\n", err && *err ? err : "(no message)");
 	} else {
 		printf("[overgrowth] compiled pixel.effect in %.0f ms\n", create_ms);
-		og_pixel_textures(&fx);
+		if (!og_pixel_textures(&fx))
+			snprintf(why, sizeof(why), "could not create the data textures");
 		gs_texrender_t *td = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
 		gs_texrender_t *tu = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
 		gs_blend_state_push();
@@ -1525,7 +1575,8 @@ int main(int argc, char **argv)
 	static const struct {
 		const char *name;
 		void (*fn)(void);
-	} cases[] = {{"deriv_orient", case_deriv_orient},
+	} cases[] = {{"migrate", case_migrate},
+		     {"deriv_orient", case_deriv_orient},
 		     {"looks_render", case_looks_render},
 		     {"looks_distinct", case_looks_distinct},
 		     {"earlyout_equiv", case_earlyout_equiv},

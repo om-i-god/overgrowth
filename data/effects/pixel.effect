@@ -52,7 +52,7 @@ uniform texture2d parTex; // 11x2 RGBA32F: row 0 = PA[i], row 1 = PB[i]
 uniform texture2d ptTex;  // 40x2 RGBA32F: row 0 = PT[i], row 1 = PF[i]
 uniform float ONE = 1.0;  // loop bound key: always 1 (see above); the C side may leave it at its default
 // the plugin's two additions to the reference (defaults give the reference picture exactly):
-uniform float LIFT = 0.0; // kick light: added to the R_SKY / R_SUN ramp index (ramp steps, eased on the CPU)
+uniform float LIFT = 0.0; // kick light: added to the sky ramp index and the moon disc (dithered ramp steps, eased on the CPU); the day sun is already the top step
 uniform float SWAY = 1.0; // shimmer: scales the grass / foliage sway amplitude
 
 // ---- Upscale ----
@@ -156,7 +156,7 @@ float n1(float x){float i=floor(x),f=x-i;f=f*f*(3.-2.*f);int c=int(i);return ler
 float n2(float2 p){float2 i=floor(p),f=p-i;f=f*f*(3.-2.*f);int2 c=int2(i);
  return lerp(lerp(hh(c.x,c.y),hh(c.x+1,c.y),f.x),lerp(hh(c.x,c.y+1),hh(c.x+1,c.y+1),f.x),f.y);}
 float bay(float2 q){int2 i=int2(q)&3;int a=(((i.x^i.y)&1)<<1)|(i.y&1);int b=((((i.x^i.y)>>1)&1)<<1)|((i.y>>1)&1);return (float(a*4+b)+.5)/16.;}
-float3 ramp(inout Ctx G,int r,float v){float lf=(r==R_SKY||r==R_SUN)?LIFT:0.;int i=int(floor(clamp(v,0.,1.)*5.+bay(G.Q)+lf));return PP(r*6+min(i,5));}
+float3 ramp(inout Ctx G,int r,float v){int i=int(floor(clamp(v,0.,1.)*5.+bay(G.Q)));return PP(r*6+min(i,5));}
 float3 pal(int r,int i){return PP(r*6+i);}
 bool dth(inout Ctx G,float a,float2 off){return bay(G.Q+off)<a;}
 float sdSeg(float2 p,float2 a,float2 b,out float h){float2 pa=p-a,ba=b-a;h=clamp(dot(pa,ba)/dot(ba,ba),0.,1.);return length(pa-ba*h);}
@@ -905,7 +905,8 @@ float3 skyCol(inout Ctx G,float3 rd){
  float v=.7-ey*1.1;
  float g=1.-sdl*(night>.5?3.4:2.1);g=floor(g*6.)/6.;
  v=max(v,g*.97);
- float3 c=ramp(G,R_SKY,v);
+ // LIFT (plugin): the kick lifts the sky ramp (sun halo included) by up to one dithered step
+ float3 c=PP(R_SKY*6+min(int(floor(clamp(v,0.,1.)*5.+bay(G.Q)+LIFT)),5));
  if(night>.01&&ey>.02){
   float2 sc=floor(float2(ax,ey)*G.F);
   float h=hh(int(sc.x)+3000,int(sc.y));
@@ -913,7 +914,7 @@ float3 skyCol(inout Ctx G,float3 rd){
    c=tw<-.5?pal(R_SKY,3):(h2>.6?pal(R_SKY,5):pal(R_SKY,4));}
  }
  if(sdl<.034){
-  if(night>.5)c=(length(sd+float2(.016,-.002))<.03)?pal(R_SKY,4):pal(R_SKY,5);
+  if(night>.5)c=(length(sd+float2(.016,-.002))<.03)?pal(R_SKY,4+(bay(G.Q)<LIFT?1:0)):pal(R_SKY,5);
   else if(sdl<.028)c=pal(R_SKY,5);
  }
  // storm anvil: one tower fixed in world direction

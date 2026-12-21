@@ -667,6 +667,38 @@ static void particles_crossfade(void)
 	CHECK(n0 == no, "identical sets: %d kept at w 0.5 (want %d)", n0, no);
 }
 
+/* ---- Journey off / next-prev base: og_world_target ------------------------------------------------- */
+
+static void journey_off_target(void)
+{
+	og_wstate s;
+	og_world_init(&s, 4);
+	CHECK(og_world_target(&s) == s.place, "idle: target = place");
+	og_journey_set(&s, 1);
+	fly(&s, 50); /* B is growing in */
+	CHECK(og_world_band_active(&s), "journey band active");
+	int a = s.place, b = s.placeB;
+	CHECK(og_world_target(&s) == b, "band: target = placeB (%d), not place %d", b, a);
+	/* the source's Journey-off: journey off, request the target. No return trip to A. */
+	og_journey_set(&s, 0);
+	og_world_request_place(&s, og_world_target(&s), 0, 19);
+	CHECK(s.pending == -1 && s.placeB == b, "journey off: no pending return trip (pending %d)", s.pending);
+	int saw_a_again = 0;
+	for (int k = 0; k < 120; k++) {
+		fly(&s, 1);
+		if (s.placeB == a && og_world_band_active(&s))
+			saw_a_again = 1;
+	}
+	CHECK(!saw_a_again && s.place == b && !og_world_band_active(&s), "journey off: settles on %d (place %d)", b,
+	      s.place);
+	/* a pending request is the target */
+	og_world_init(&s, 4);
+	og_world_request_place(&s, 5, 0, 19);
+	og_world_request_place(&s, 9, 0, 19);
+	CHECK(og_world_target(&s) == 9, "pending: target = pending (%d)", og_world_target(&s));
+	printf("journey_off_target: Journey off mid-band settles on the arriving place, no return band\n");
+}
+
 /* ---- v0.1 migration ------------------------------------------------------------------------------- */
 
 static void migrate_look(void)
@@ -769,6 +801,19 @@ static void audio_mapping(void)
 	for (int i = 0; i < 120; i++)
 		og_world_drive(&s, dt, 0, 0, 1, 1, 0);
 	CHECK(s1 > 1.0f && s1 < s.sway && s.sway > 1.5f, "shimmer sway %.3f -> %.3f", s1, s.sway);
+	/* a typed Speed change eases (tau 0.6 s): no rate step, 63 % after 0.6 s; band length uses the setting */
+	og_world_init(&s, 1);
+	og_world_drive(&s, dt, 0, 0, 0, 1, 0);
+	s.speed = 3;
+	float r0 = s.rate;
+	og_world_drive(&s, dt, 0, 0, 0, 1, 0);
+	CHECK((s.rate - r0) / r0 < 0.06f, "speed 1 -> 3: first step %.4f of the rate (want < 0.06)", (s.rate - r0) / r0);
+	for (int i = 1; i < 36; i++)
+		og_world_drive(&s, dt, 0, 0, 0, 1, 0);
+	frac = (s.rate / OG_BASE - 1) / 2;
+	CHECK(frac > 0.58 && frac < 0.68, "speed after 0.6 s at %.3f of its target", frac);
+	og_world_request_place(&s, 5, 0, 10);
+	CHECK(near(s.band1 - s.band0, 10 * OG_BASE * 3, 1e-4), "band length uses the Speed setting");
 	/* T advances with dt; NaN inputs are ignored */
 	og_world_init(&s, 1);
 	og_world_drive(&s, 0.05f, NAN, NAN, NAN, NAN, 0);
@@ -792,6 +837,7 @@ int main(void)
 	drift_continuity();
 	band_no_jolt();
 	particles_crossfade();
+	journey_off_target();
 	migrate_look();
 	audio_mapping();
 	if (fails) {

@@ -26,6 +26,7 @@
 #include "core/og_world.h"
 #include "obs/og_pixel.h"
 #include "obs/og_listen.h"
+#include "obs/og_migrate.h"
 
 #define T_(s) obs_module_text(s)
 #define OG_JOURNEY OG_NPLACES /* `want`: Journey */
@@ -82,7 +83,7 @@ struct og_source {
 	int place_seen; /* the `place` setting last read: only a change of the setting moves `want` */
 	og_view_req view;
 	struct {
-		int place, placeB, pending, journey, season, weather, w, h, iw, ih, frozen;
+		int place, placeB, pending, target, journey, season, weather, w, h, iw, ih, frozen;
 		double band0, band1, camZ, T;
 		float time, rate, lift, sway, glide;
 	} pub;
@@ -184,20 +185,6 @@ static void og_defaults(obs_data_t *st)
 	og_listen_defaults(st);
 }
 
-/* one-time v0.1 migration: `look` (+ `autocycle_min`) -> `place`; the old keys are removed */
-static void og_migrate(obs_data_t *st)
-{
-	if (!st || !obs_data_has_user_value(st, "look"))
-		return;
-	if (!obs_data_has_user_value(st, "place")) {
-		const char *place = og_migrate_place(obs_data_get_string(st, "look"), obs_data_get_int(st, "autocycle_min"));
-		obs_data_set_string(st, "place", place);
-		blog(LOG_INFO, "[overgrowth] migrated look '%s' to place '%s'", obs_data_get_string(st, "look"), place);
-	}
-	obs_data_erase(st, "look");
-	obs_data_erase(st, "autocycle_min");
-}
-
 static void og_list_ids(obs_property_t *p, const char *prefix, int n, const char *(*id)(int))
 {
 	for (int i = 0; i < n; i++) {
@@ -224,8 +211,10 @@ static obs_properties_t *og_properties(void *data)
 	obs_property_set_long_description(p, T_("Time.Help"));
 	p = obs_properties_add_list(props, "season", T_("Season"), OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
 	og_list_ids(p, "Season", OG_NSEASONS, og_season_id);
+	obs_property_set_long_description(p, T_("Season.Help"));
 	p = obs_properties_add_list(props, "weather", T_("Weather"), OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
 	og_list_ids(p, "Weather", OG_NWEATHERS, og_weather_id);
+	obs_property_set_long_description(p, T_("Weather.Help"));
 	obs_properties_add_float_slider(props, "speed", T_("Speed"), 0.25, 3.0, 0.05);
 	p = obs_properties_add_int_slider(props, "music", T_("Music"), 0, 100, 1);
 	obs_property_int_set_suffix(p, " %");
@@ -308,8 +297,9 @@ static void og_hotkey_cb(void *data, obs_hotkey_id id, obs_hotkey_t *hotkey, boo
 		return;
 	og_source *f = k->f;
 	pthread_mutex_lock(&f->mu);
-	/* next / previous step from the place asked for (from the place on screen while Journey runs) */
-	int base = f->want == OG_JOURNEY ? f->pub.place : f->want;
+	/* next / previous step from the place asked for; while Journey runs, from where it is heading (the band's
+	 * place or a pending request), so Journey-off never grows a return trip to the place being left */
+	int base = f->want == OG_JOURNEY ? f->pub.target : f->want;
 	if (base < 0 || base >= OG_NPLACES)
 		base = 0;
 	if (k->which < OG_NPLACES)
@@ -318,7 +308,7 @@ static void og_hotkey_cb(void *data, obs_hotkey_id id, obs_hotkey_t *hotkey, boo
 		f->want = (base + 1) % OG_NPLACES;
 	else if (k->which == OG_HK_PREV)
 		f->want = (base + OG_NPLACES - 1) % OG_NPLACES;
-	else /* Journey on / off (off stays on the place on screen) */
+	else /* Journey on / off (off stays on the place Journey is heading to) */
 		f->want = f->want == OG_JOURNEY ? base : OG_JOURNEY;
 	pthread_mutex_unlock(&f->mu);
 }
@@ -461,6 +451,7 @@ static void og_publish(og_source *f)
 	f->pub.place = s->place;
 	f->pub.placeB = s->placeB;
 	f->pub.pending = s->pending;
+	f->pub.target = og_world_target(s);
 	f->pub.journey = s->journey;
 	f->pub.season = s->season;
 	f->pub.weather = s->weather;

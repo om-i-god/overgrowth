@@ -55,6 +55,7 @@ typedef struct og_wstate {
 	/* og_world_drive (the plugin's audio mapping; the reference has none) */
 	float push_eased;       /* push, one-pole tau OG_PUSH_TAU */
 	float music_gate;       /* 1 music applies .. 0 Hold, eased with the same tau (never steps) */
+	float speed_e;          /* Speed eased for the flight rate (tau OG_PUSH_TAU; 0 = take speed at once) */
 	float rate;             /* flight rate this step, u/s (speed_eff) */
 	float lift;             /* kick light lift, ramp steps 0..1 (shader LIFT) */
 	float sway;             /* sway amplitude scale, 1 at rest (shader SWAY) */
@@ -136,9 +137,13 @@ void og_time_drift(og_wstate *s, float dt);
 int og_place_from_look(const char *look);
 const char *og_migrate_place(const char *look, long long autocycle_min);
 
+/* the place the world is heading to: the pending request, else the band's placeB, else the place (next/prev
+ * and Journey-off start from here, so turning Journey off never grows a return trip) */
+int og_world_target(const og_wstate *s);
+
 /* the audio mapping, one frame: push (0..1, e.g. max(gust, flow)), flash (0..1 kick light), shimmer (0..1),
- * music (0..1 amount), hold. Advances camZ by rate x dt and T by dt; writes rate, lift, sway.
- *   rate = OG_BASE x speed x (1 + 1.5 x music x push_eased x music_gate)
+ * music (0..1 amount), hold. speed_e eases toward speed (band lengths use speed itself). Advances camZ by rate x dt and T by dt; writes rate, lift, sway.
+ *   rate = OG_BASE x speed_e x (1 + 1.5 x music x push_eased x music_gate)
  *   lift follows flash x music (OG_LIFT_ATTACK up, OG_LIFT_RELEASE down); sway = 1 + gain x shimmer x music,
  *   eased. dt is clamped to 0..0.1; NaN inputs read as 0. */
 void og_world_drive(og_wstate *s, float dt, float push, float flash, float shimmer, float music, int hold);

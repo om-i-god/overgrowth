@@ -986,7 +986,10 @@ void og_world_drive(og_wstate *s, float dt, float push, float flash, float shimm
 	s->push_eased += (push - s->push_eased) * a;
 	s->music_gate += ((hold ? 0.0f : 1.0f) - s->music_gate) * a; /* Hold eases, never steps */
 	float speed = s->speed > 0.0f ? s->speed : 1.0f;
-	s->rate = (float)OG_BASE * speed * (1.0f + 1.5f * music * s->push_eased * s->music_gate);
+	if (!(s->speed_e > 0.0f))
+		s->speed_e = speed;
+	s->speed_e += (speed - s->speed_e) * a; /* a typed Speed change eases too */
+	s->rate = (float)OG_BASE * s->speed_e * (1.0f + 1.5f * music * s->push_eased * s->music_gate);
 	s->camZ += (double)s->rate * dt;
 	s->T += dt;
 	/* kick light: eased attack toward the hit, eased release (never a one-frame step) */
@@ -1036,4 +1039,13 @@ int og_particles_crossfade(const float opt[OG_NPART][4], const float opf[OG_NPAR
 			n++;
 		}
 	return n;
+}
+
+int og_world_target(const og_wstate *s)
+{
+	if (s->pending >= 0)
+		return s->pending;
+	if (band_exists(s))
+		return s->placeB;
+	return s->place;
 }
