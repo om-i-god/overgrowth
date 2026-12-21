@@ -1,26 +1,29 @@
 #!/usr/bin/env node
 // Render the reference mockup (docs/superpowers/specs/pixel-reference.html) at 480x270 for a list of states,
-// as ref_<i>.ppm in <out_dir>, to compare with pixel.effect's Draw. Same approach as tools/dump_reference.mjs:
+// as ref_<i>.png in <out_dir>, to compare with the plugin. Same approach as tools/dump_reference.mjs:
 // headless Google Chrome over the DevTools protocol, no npm dependencies (Node >= 22).
 //
-//   node tools/parity_ref.mjs <out_dir> [states_file]     (default tools/parity_states.txt)
+//   node tools/parity.mjs <out_dir> [states_file]     (default tools/parity_states.txt)
 //   CHROME=/path/to/chrome overrides the browser (default /Applications/Google Chrome.app, macOS).
 //
-// The plugin side of the comparison (index i = line i of the states file):
-//   og_host_test <plugin> <out> compile  with  OG_PIXEL_STATES=@tools/parity_states.txt  -> compile_draw_<i>.ppm
-//   python3 tools/ppm_diff.py <out_dir>/ref_%d.ppm <out>/compile_draw_%d.ppm <count>
+// tools/parity.sh runs the whole comparison (this, the plugin's source through og_view, the diff, a contact
+// sheet). The plugin side by hand (index i = line i of the states file):
+//   OG_PARITY_STATES=@<states_file> og_host_test <plugin> <out> parity     -> parity_<i>.ppm (the source)
+//   OG_PIXEL_STATES=@<states_file>  og_host_test <plugin> <out> compile    -> compile_draw_<i>.ppm (the effect alone)
+//   python3 tools/ppm_diff.py <out_dir>/ref_%d.png <out>/parity_%d.ppm <count>
 // A state line is "place,time,season,weather,t" (setView's place/time/season/weather; t = seconds, camZ =
 // 300 + t * 1.6). Chrome hangs on large batches, so the page is reloaded every 3 states.
 import { spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, writeFileSync, rmSync, existsSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { deflateSync } from 'node:zlib';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const refUrl = pathToFileURL(join(root, 'docs/superpowers/specs/pixel-reference.html')).href;
 const outDir = process.argv[2];
-if (!outDir) { console.error('usage: parity_ref.mjs <out_dir> [states_file]'); process.exit(2); }
+if (!outDir) { console.error('usage: parity.mjs <out_dir> [states_file]'); process.exit(2); }
 mkdirSync(outDir, { recursive: true });
 const states = readFileSync(process.argv[3] || join(root, 'tools/parity_states.txt'), 'utf8')
   .split(/\r?\n/).map(l => l.trim()).filter(Boolean).map(l => l.split(',').map(Number));
@@ -36,6 +39,22 @@ const pageRender = (list) => list.map(d => {
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) for (let k = 0; k < 3; k++) b += String.fromCharCode(px[((h - 1 - y) * w + x) * 4 + k]);
   return { w, h, data: btoa(b) };
 });
+
+// an 8-bit RGB PNG (filter 0 on every row)
+const crcTable = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
+const crc32 = (b) => { let c = 0xffffffff; for (const x of b) c = crcTable[(c ^ x) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+function chunk(type, data) {
+  const len = Buffer.alloc(4); len.writeUInt32BE(data.length);
+  const td = Buffer.concat([Buffer.from(type, 'ascii'), data]);
+  const crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(td));
+  return Buffer.concat([len, td, crc]);
+}
+function png(w, h, rgb) {
+  const raw = Buffer.alloc((w * 3 + 1) * h);
+  for (let y = 0; y < h; y++) rgb.copy(raw, y * (w * 3 + 1) + 1, y * w * 3, (y + 1) * w * 3);
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 2;
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+}
 
 async function batch(list, first) {
   const prof = mkdtempSync(join(tmpdir(), 'og-parity-'));
@@ -64,8 +83,7 @@ async function batch(list, first) {
     }
     const r = await send('Runtime.evaluate', { expression: `(${pageRender.toString()})(${JSON.stringify(list)})`, returnByValue: true });
     if (r.result.exceptionDetails) throw new Error(JSON.stringify(r.result.exceptionDetails));
-    r.result.result.value.forEach((f, i) => writeFileSync(join(outDir, `ref_${first + i}.ppm`),
-      Buffer.concat([Buffer.from(`P6\n${f.w} ${f.h}\n255\n`), Buffer.from(f.data, 'base64')])));
+    r.result.result.value.forEach((f, i) => writeFileSync(join(outDir, `ref_${first + i}.png`), png(f.w, f.h, Buffer.from(f.data, 'base64'))));
     ws.close();
   } finally {
     proc.kill(); await new Promise(r => setTimeout(r, 300)); rmSync(prof, { recursive: true, force: true });

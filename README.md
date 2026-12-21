@@ -102,9 +102,11 @@ tools/fetch-deps.sh
 cmake -S . -B build && cmake --build build -j2 && ctest --test-dir build
 ```
 
-`ctest` runs the core tests (looks, flight, audio) and `host`, which loads the plugin into the real
-libobs headless and checks every look frame by frame (`build/og_host_test`; snapshots land in
-`build/host`, and `sh tools/contact.sh build/host` tiles them into a contact sheet). The core alone
+`ctest` runs the core tests and `host`, which loads the plugin into the real libobs headless and checks
+it frame by frame: every place, time, season and weather, the grow-in, Drift, far flight and the audio
+push (`build/og_host_test`; snapshots land in `build/host`, and `sh tools/contact.sh build/host` tiles
+the places into a contact sheet). `sh tools/parity.sh` compares the plugin with the reference mockup
+in headless Chrome and writes a side-by-side sheet to `out/parity.png`. The core alone
 builds without OBS: `cmake -S . -B build -DOVERGROWTH_BUILD_PLUGIN=OFF`.
 
 Windows (MSVC, from a Developer PowerShell): `tools/fetch-deps.sh` for the headers, then make import

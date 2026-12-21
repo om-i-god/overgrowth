@@ -10,7 +10,7 @@ on:
       cases:
         description: "Host test cases to run, comma-separated"
         required: false
-        default: "migrate,deriv_orient,looks_render,looks_distinct,transition,resize,compile"
+        default: "migrate,deriv_orient,places_render,places_distinct,growin,resize,compile"
 
 env:
   OBS_VERSION: "33.0.1"
@@ -71,7 +71,11 @@ jobs:
         timeout-minutes: 150
         env:
           OG_NO_BUDGET: "1"   # WARP renders at hundreds of ms per frame: no 8 ms budget
-          HOST_CASES: ${{ github.event.inputs.cases || 'migrate,deriv_orient,looks_render,looks_distinct,transition,resize,compile' }}
+          # growin at Grow-in 4 s, Speed 3 (~1200 frames, three sources drawn per frame) instead of 19 s at Speed 1
+          # (~4000): WARP draws a frame in ~0.4 s
+          OG_GROWIN_S: "4"
+          OG_GROWIN_SPEED: "3"
+          HOST_CASES: ${{ github.event.inputs.cases || 'migrate,deriv_orient,places_render,places_distinct,growin,resize,compile' }}
         run: |
           $ws = $env:GITHUB_WORKSPACE
           # keep crash/missing-dll dialogs from hanging the job
