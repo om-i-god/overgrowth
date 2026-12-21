@@ -19,6 +19,7 @@
 #include <string.h>
 #include <stdarg.h>
 #include <math.h>
+#include "core/og_world.h"
 
 #define OBS_APP "/Applications/OBS.app/Contents"
 #define CANVAS_W 1280
@@ -38,6 +39,7 @@ static const char *const LOOKS[NLOOKS] = {"frost", "lichen", "roots", "tide", "g
 					  "fern", "oldgrowth", "meadow", "poppy", "iris", "bluebonnet"};
 
 static const char *out_dir;
+static char data_dir[1024]; /* the plugin's data dir (effects/ lives here) */
 static int compile_failed;
 static char last_fail[4096];
 static int fails;
@@ -771,21 +773,230 @@ static void case_audio(void)
 out:;
 }
 
-/* compile (diagnostic, only when named): creates one source, which compiles both effects (the log prints
- * "[overgrowth] compiled <file> in <ms> ms"), and draws a few frames. For a quick effect-compile check in CI. */
+/* compile (diagnostic, only when named): compiles data/effects/pixel.effect directly (no source), logging
+ * "[overgrowth] compiled pixel.effect in <ms> ms" (gs_effect_create: fxc on D3D11; on OpenGL the GLSL is
+ * compiled there and linked at the first draw, logged separately), then draws both techniques once: Draw at
+ * 480x270 with og_world's data textures and uniforms for a state, Upscale of that to 1280x720. Snaps
+ * compile_draw.ppm / compile_up.ppm. The state defaults to the mockup's (Old-growth, day, summer, clear,
+ * t = 0); OG_PIXEL_STATES="place,time,season,weather,t[;...]" draws more (compile_draw_<i>.ppm), for parity
+ * checks against the reference. OG_PIXEL_TIMING=n also times n Draw frames (wall, glFinish via readback). */
+typedef struct {
+	gs_effect_t *e;
+	gs_texture_t *pal, *par, *pt;
+} pixel_fx;
+
+static void pixel_upload(pixel_fx *fx, const og_wstate *s, int w, int h)
+{
+	static float pal[OG_NRAMPS * OG_RAMP][3], pa[OG_NPARAM][4], pb[OG_NPARAM][4], pt[OG_NPART][4], pf[OG_NPART][4];
+	static float pal4[OG_NRAMPS * OG_RAMP * 4], par4[OG_NPARAM * 2 * 4], pt4[OG_NPART * 2 * 4];
+	float fogc[3];
+	og_frame_uniforms u;
+	og_cam cam;
+	og_frame(s, w, h, &u, &cam);
+	og_palette(s, &cam, pal, fogc);
+	og_world_params(s, pa, pb);
+	memset(pt, 0, sizeof(pt));
+	memset(pf, 0, sizeof(pf));
+	int np = og_particles(s, &cam, w, h, h * 0.9f, u.hz_px, pt, pf);
+	for (int i = 0; i < OG_NRAMPS * OG_RAMP; i++) {
+		memcpy(pal4 + i * 4, pal[i], sizeof(float) * 3);
+		pal4[i * 4 + 3] = 1.0f;
+	}
+	memcpy(par4, pa, sizeof(pa));
+	memcpy(par4 + OG_NPARAM * 4, pb, sizeof(pb));
+	memcpy(pt4, pt, sizeof(pt));
+	memcpy(pt4 + OG_NPART * 4, pf, sizeof(pf));
+	gs_texture_set_image(fx->pal, (const uint8_t *)pal4, OG_NRAMPS * OG_RAMP * 16, false);
+	gs_texture_set_image(fx->par, (const uint8_t *)par4, OG_NPARAM * 16, false);
+	gs_texture_set_image(fx->pt, (const uint8_t *)pt4, OG_NPART * 16, false);
+	gs_effect_t *e = fx->e;
+	struct vec2 v2;
+	struct vec4 v4;
+#define P1(n, x) gs_effect_set_float(gs_effect_get_param_by_name(e, n), (float)(x))
+#define P2(n, a, b) (vec2_set(&v2, (float)(a), (float)(b)), gs_effect_set_vec2(gs_effect_get_param_by_name(e, n), &v2))
+#define P4(n, a) (vec4_set(&v4, (a)[0], (a)[1], (a)[2], (a)[3]), gs_effect_set_vec4(gs_effect_get_param_by_name(e, n), &v4))
+	P2("R", w, h);
+	P1("T", s->T);
+	vec4_set(&v4, cam.x, cam.y, (float)cam.z, cam.yaw);
+	gs_effect_set_vec4(gs_effect_get_param_by_name(e, "CAM"), &v4);
+	P1("HZ", u.hz_px);
+	P4("CLD", u.cld);
+	P4("XTRA", u.xtra);
+	P4("BKA", u.bka);
+	P4("BKB", u.bkb);
+	P4("BKA2", u.bka2);
+	P4("BKB2", u.bkb2);
+	P2("BAND", s->band0, s->band1);
+	P2("SEED", u.seed[0], u.seed[1]);
+	P4("SUN", u.sun);
+	P4("SEA", u.sea);
+	P4("WX", u.wx);
+	P2("FOG", u.fog[0], u.fog[1]);
+	P1("RAY", u.ray);
+	gs_effect_set_int(gs_effect_get_param_by_name(e, "NP"), np);
+	P1("ONE", 1.0);
+	gs_effect_set_texture(gs_effect_get_param_by_name(e, "palTex"), fx->pal);
+	gs_effect_set_texture(gs_effect_get_param_by_name(e, "parTex"), fx->par);
+	gs_effect_set_texture(gs_effect_get_param_by_name(e, "ptTex"), fx->pt);
+#undef P1
+#undef P2
+#undef P4
+}
+
+/* draws technique tech of fx->e into tr at w x h; reads it back into fr when fr != NULL */
+static void pixel_pass(gs_effect_t *e, const char *tech, gs_texrender_t *tr, int w, int h, frame *fr)
+{
+	gs_texrender_reset(tr);
+	if (!gs_texrender_begin(tr, w, h))
+		return;
+	struct vec4 clear;
+	vec4_zero(&clear);
+	gs_clear(GS_CLEAR_COLOR, &clear, 0, 0);
+	gs_ortho(0.0f, (float)w, 0.0f, (float)h, -100.0f, 100.0f);
+	while (gs_effect_loop(e, tech))
+		gs_draw_sprite(NULL, 0, w, h);
+	gs_texrender_end(tr);
+	if (!fr)
+		return;
+	gs_stagesurf_t *stage = gs_stagesurface_create(w, h, GS_RGBA);
+	gs_stage_texture(stage, gs_texrender_get_texture(tr));
+	uint8_t *data;
+	uint32_t ls;
+	if (gs_stagesurface_map(stage, &data, &ls)) {
+		fr->w = w;
+		fr->h = h;
+		fr->rgb = malloc((size_t)w * h * 3);
+		for (int y = 0; y < h; y++)
+			for (int x = 0; x < w; x++)
+				memcpy(fr->rgb + ((size_t)y * w + x) * 3, data + (size_t)y * ls + x * 4, 3);
+		gs_stagesurface_unmap(stage);
+	}
+	gs_stagesurface_destroy(stage);
+}
+
+static void pixel_state(og_wstate *s, float place, float time, float season, float weather, double t)
+{
+	og_world_init(s, 1);
+	s->place = s->placeB = (int)place;
+	s->time = time;
+	s->season = (int)season;
+	s->weather = (int)weather;
+	s->T = t;
+	s->camZ = 300.0 + t * OG_BASE;
+}
+
 static void case_compile(void)
 {
 	const char *c = "compile";
+	enum { W = 480, H = 270, OW = 1280, OH = 720 };
+	char path[1200], why[256] = "";
+	snprintf(path, sizeof(path), "%s/effects/pixel.effect", data_dir);
+	pixel_fx fx = {0};
+	frame fd = {0}, fu = {0};
+	char *err = NULL;
+	double create_ms = 0, draw_ms = 0, up_ms = 0;
+	obs_enter_graphics();
 	uint64_t t0 = os_gettime_ns();
-	obs_source_t *s = make_source("og_compile", "frost", NULL);
-	double create_ms = (os_gettime_ns() - t0) / 1e6;
-	frame f = run_frames(s, 3);
-	int ok = f.rgb != NULL && !compile_failed;
-	frame_free(&f);
-	obs_source_release(s);
-	printf("  source created in %.0f ms\n", create_ms);
-	if (!ok) {
-		printf("FAIL %s: %s\n", c, compile_failed ? last_fail : "no frame read back");
+	fx.e = gs_effect_create_from_file(path, &err);
+	create_ms = (os_gettime_ns() - t0) / 1e6;
+	if (!fx.e) {
+		snprintf(why, sizeof(why), "pixel.effect did not compile");
+		printf("[overgrowth] compile failed: pixel.effect: %s\n", err && *err ? err : "(no message)");
+	} else {
+		printf("[overgrowth] compiled pixel.effect in %.0f ms\n", create_ms);
+		fx.pal = gs_texture_create(OG_NRAMPS * OG_RAMP, 1, GS_RGBA32F, 1, NULL, GS_DYNAMIC);
+		fx.par = gs_texture_create(OG_NPARAM, 2, GS_RGBA32F, 1, NULL, GS_DYNAMIC);
+		fx.pt = gs_texture_create(OG_NPART, 2, GS_RGBA32F, 1, NULL, GS_DYNAMIC);
+		gs_texrender_t *td = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+		gs_texrender_t *tu = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+		gs_blend_state_push();
+		gs_enable_blending(false);
+		enum gs_cull_mode cull = gs_get_cull_mode();
+		gs_set_cull_mode(GS_NEITHER);
+		og_wstate s;
+		pixel_state(&s, 0, 1, 1, 0, 0.0);
+		pixel_upload(&fx, &s, W, H);
+		t0 = os_gettime_ns();
+		pixel_pass(fx.e, "Draw", td, W, H, &fd);
+		draw_ms = (os_gettime_ns() - t0) / 1e6;
+		gs_effect_set_texture(gs_effect_get_param_by_name(fx.e, "image"), gs_texrender_get_texture(td));
+		struct vec2 v;
+		vec2_set(&v, OW, OH);
+		gs_effect_set_vec2(gs_effect_get_param_by_name(fx.e, "outSize"), &v);
+		vec2_set(&v, W, H);
+		gs_effect_set_vec2(gs_effect_get_param_by_name(fx.e, "inSize"), &v);
+		t0 = os_gettime_ns();
+		pixel_pass(fx.e, "Upscale", tu, OW, OH, &fu);
+		up_ms = (os_gettime_ns() - t0) / 1e6;
+		/* more states for parity checks */
+		const char *list = getenv("OG_PIXEL_STATES");
+		for (int i = 0; list && *list; i++) {
+			float a[5] = {0, 1, 1, 0, 0};
+			sscanf(list, "%f,%f,%f,%f,%f", &a[0], &a[1], &a[2], &a[3], &a[4]);
+			pixel_state(&s, a[0], a[1], a[2], a[3], a[4]);
+			pixel_upload(&fx, &s, W, H);
+			frame f = {0};
+			pixel_pass(fx.e, "Draw", td, W, H, &f);
+			char nm[64];
+			snprintf(nm, sizeof(nm), "compile_draw_%d", i);
+			write_ppm(&f, nm);
+			frame_free(&f);
+			list = strchr(list, ';');
+			list = list ? list + 1 : NULL;
+		}
+		int nt = getenv("OG_PIXEL_TIMING") ? atoi(getenv("OG_PIXEL_TIMING")) : 0;
+		if (nt > 0) {
+			pixel_state(&s, 0, 1, 1, 0, 0.0);
+			pixel_upload(&fx, &s, W, H);
+			frame f = {0};
+			pixel_pass(fx.e, "Draw", td, W, H, &f); /* warm */
+			frame_free(&f);
+			t0 = os_gettime_ns();
+			for (int i = 0; i < nt; i++)
+				pixel_pass(fx.e, "Draw", td, W, H, i == nt - 1 ? &f : NULL);
+			printf("  Draw 480x270: %.2f ms/frame over %d frames (wall, last one read back)\n",
+			       (os_gettime_ns() - t0) / 1e6 / nt, nt);
+			frame_free(&f);
+		}
+		gs_set_cull_mode(cull);
+		gs_blend_state_pop();
+		gs_texrender_destroy(td);
+		gs_texrender_destroy(tu);
+		gs_texture_destroy(fx.pal);
+		gs_texture_destroy(fx.par);
+		gs_texture_destroy(fx.pt);
+		gs_effect_destroy(fx.e);
+	}
+	obs_leave_graphics();
+	bfree(err);
+	printf("  first Draw (480x270, incl. GL link) %.0f ms, first Upscale (1280x720) %.0f ms\n", draw_ms, up_ms);
+	if (!*why && (!fd.rgb || !fu.rgb))
+		snprintf(why, sizeof(why), "no frame read back");
+	if (!*why) {
+		double sd, m = luma_stats(&fd, &sd);
+		/* Upscale: each output pixel is the internal texel under its centre */
+		int bad = 0;
+		for (int y = 0; y < OH && !bad; y++)
+			for (int x = 0; x < OW; x++) {
+				int ix = (int)floor((x + 0.5) * W / OW), iy = (int)floor((y + 0.5) * H / OH);
+				if (memcmp(fu.rgb + ((size_t)y * OW + x) * 3, fd.rgb + ((size_t)iy * W + ix) * 3, 3)) {
+					bad = 1;
+					printf("  upscale mismatch at %d,%d\n", x, y);
+					break;
+				}
+			}
+		printf("  Draw luma %.3f sd %.3f\n", m, sd);
+		if (!(m > 0.04 && sd > 0.03))
+			snprintf(why, sizeof(why), "Draw frame looks blank (luma %.3f sd %.3f)", m, sd);
+		else if (bad)
+			snprintf(why, sizeof(why), "Upscale is not the nearest internal texel");
+	}
+	write_ppm(&fd, "compile_draw");
+	write_ppm(&fu, "compile_up");
+	frame_free(&fd);
+	frame_free(&fu);
+	if (*why) {
+		printf("FAIL %s: %s\n", c, why);
 		fails++;
 		return;
 	}
@@ -1321,6 +1532,7 @@ int main(int argc, char **argv)
 	snprintf(bin, sizeof(bin), "%s/Contents/MacOS/overgrowth", plugin);
 	snprintf(data, sizeof(data), "%s/Contents/Resources", plugin);
 #endif
+	snprintf(data_dir, sizeof(data_dir), "%s", data);
 	obs_module_t *mod = NULL;
 	int r = obs_open_module(&mod, bin, data);
 	if (r != MODULE_SUCCESS || !obs_init_module(mod)) {

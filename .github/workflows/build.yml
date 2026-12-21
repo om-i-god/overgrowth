@@ -10,7 +10,7 @@ on:
       cases:
         description: "Host test cases to run, comma-separated"
         required: false
-        default: "deriv_orient,looks_render,looks_distinct,transition,resize"
+        default: "deriv_orient,looks_render,looks_distinct,transition,resize,compile"
 
 env:
   OBS_VERSION: "33.0.1"
@@ -66,12 +66,12 @@ jobs:
         shell: pwsh
         run: ctest --test-dir build -C Release --output-on-failure
 
-      - name: Host test in real OBS (D3D11 compiles both effects; headless, WARP software GPU)
+      - name: Host test in real OBS (D3D11 compiles the effects; `compile` = pixel.effect; headless, WARP software GPU)
         shell: pwsh
         timeout-minutes: 150
         env:
           OG_NO_BUDGET: "1"   # WARP renders at hundreds of ms per frame: no 8 ms budget
-          HOST_CASES: ${{ github.event.inputs.cases || 'deriv_orient,looks_render,looks_distinct,transition,resize' }}
+          HOST_CASES: ${{ github.event.inputs.cases || 'deriv_orient,looks_render,looks_distinct,transition,resize,compile' }}
         run: |
           $ws = $env:GITHUB_WORKSPACE
           # keep crash/missing-dll dialogs from hanging the job
@@ -87,7 +87,7 @@ jobs:
           Pop-Location
           Write-Host "--- effect compile times (fxc, first load) ---"
           Select-String -Path "$ws\out\host\host_test.log" -Pattern "\[overgrowth\] compiled " |
-            Select-Object -First 2 | ForEach-Object { $_.Line }
+            ForEach-Object { $_.Line } | Select-Object -Unique
           exit $code
 
       - name: Snapshots to PNG

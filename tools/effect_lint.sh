@@ -26,5 +26,9 @@ for f in "$@"; do
 	check "$f" '(^|[^A-Za-z0-9_])gl_[A-Za-z]' 'GLSL builtin'
 	check "$f" '\[(unroll|loop|branch|flatten)[^]]*\]' 'HLSL attribute: passes through to GLSL verbatim'
 	check "$f" '(^|[^A-Za-z0-9_])fmod[[:space:]]*\(' 'fmod becomes GLSL mod (differs for negatives)'
+	check "$f" '(^|[^A-Za-z0-9_.])mod[[:space:]]*\(' 'GLSL mod: write x - y*floor(x/y) (pixel.effect: md())'
+	check "$f" '(^|[^A-Za-z0-9_])(float|int|uint)[234][[:space:]]*\([[:space:]]*-?[0-9.]+[[:space:]]*\)' 'splat constructor float2(0): HLSL wants every component'
+	check "$f" '^[[:space:]]*uniform[^;(]*\[' 'uniform array: OBS effects here use data textures (Load at texel centres)'
+	check "$f" '^[[:space:]]*static[[:space:]]' 'static global: the OBS effect parser has no mutable globals (pass a struct)'
 done
 exit $status

@@ -127,6 +127,7 @@ endif()
 # builds the exe only (CI runs it from OBS's bin/64bit against D3D11).
 if(OG_OBS_OK)
   add_executable(og_host_test tools/og_host_test.c)
+  target_link_libraries(og_host_test PRIVATE og_core) # og_world drives the pixel.effect compile case
   target_include_directories(og_host_test PRIVATE "${OBS_SRC}/libobs" "${GEN_INC}" "${CMAKE_SOURCE_DIR}/deps/simde")
   if(APPLE)
     target_link_libraries(og_host_test PRIVATE "-F${OBS_APP}/Contents/Frameworks" "-framework libobs" "-Wl,-rpath,${OBS_APP}/Contents/Frameworks")
