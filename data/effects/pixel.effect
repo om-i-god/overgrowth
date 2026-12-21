@@ -836,10 +836,10 @@ struct Wt {
 void march(inout Ctx G,inout Wt W){
  int zi=int(floor(G.RO.z/S0))+1;
  int st=1;float tp=.02;
- int pass=0;int kk=0;float3 ro=float3(0.,0.,0.);
+ int ph=0;int kk=0;float3 ro=float3(0.,0.,0.);
  for(int k=0;k<80*int(ONE);k++){
   float zw=0.,t=0.,wx=0.,wy=0.,dz=0.;
-  if(pass==0){
+  if(ph==0){
    if(kk>=68)break;
    kk++;
    zw=float(zi)*S0;dz=zw-G.RO.z;
@@ -857,7 +857,7 @@ void march(inout Ctx G,inout Wt W){
   params(G,zw);
   float wat=0.;float gy=terr(G,wx,zw,wat);
   bool tryT=false;float px=0.,tpx=0.,cmx=0.;
-  if(pass==0){
+  if(ph==0){
    G.GS=G.TS;
    if(wy<gy){
     groundHit(G,tp,t);
@@ -871,7 +871,7 @@ void march(inout Ctx G,inout Wt W){
     if(W.ice==0)W.rd.x+=(n2(float2(p.z*2.3+T*.6,G.Q.y*.37))-.5)*.05*W.rd.z*(1.-.85*W.still);
     ro=float3(p.x,p.y+.001,p.z);
     zi=(int(floor(ro.z/S0))/4+1)*4;
-    pass=1;kk=0;
+    ph=1;kk=0;
     continue;
    }
    float ly=wy-gy;
@@ -889,12 +889,12 @@ void march(inout Ctx G,inout Wt W){
   }
   if(tryT){
    if(trees(G,wx,wy,zw,zi,tpx,cmx)){
-    if(pass==0){G.HT=t;G.KIND=1;G.HP=float3(wx,wy,zw);}
+    if(ph==0){G.HT=t;G.KIND=1;G.HP=float3(wx,wy,zw);}
     else{W.rc=ramp(G,G.M,G.SH);W.hit=1;}
     break;}
-   if(pass==0){if(redwoods(G,wx,wy,zw,zi,px,cmx)){G.HT=t;G.KIND=1;G.HP=float3(wx,wy,zw);break;}}
+   if(ph==0){if(redwoods(G,wx,wy,zw,zi,px,cmx)){G.HT=t;G.KIND=1;G.HP=float3(wx,wy,zw);break;}}
   }
-  if(pass==0){tp=t;zi+=st;}else zi+=4;
+  if(ph==0){tp=t;zi+=st;}else zi+=4;
  }
 }
 

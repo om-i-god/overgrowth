@@ -30,5 +30,6 @@ for f in "$@"; do
 	check "$f" '(^|[^A-Za-z0-9_])(float|int|uint)[234][[:space:]]*\([[:space:]]*-?[0-9.]+[[:space:]]*\)' 'splat constructor float2(0): HLSL wants every component'
 	check "$f" '^[[:space:]]*uniform[^;(]*\[' 'uniform array: OBS effects here use data textures (Load at texel centres)'
 	check "$f" '^[[:space:]]*static[[:space:]]' 'static global: the OBS effect parser has no mutable globals (pass a struct)'
+	check "$f" '(^|[^A-Za-z0-9_])(pass|technique|matrix|vector|string|compile|shared|register)[[:space:]]*[]=;,)<>+*/[-]' 'HLSL keyword used as an identifier'
 done
 exit $status
