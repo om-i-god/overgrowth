@@ -3,7 +3,7 @@
 # 480x270 for each state of tools/parity_states.txt (`og_host_test ... compile` with OG_PIXEL_STATES).
 #
 # Windows CI draws the same states under D3D11 (compile_draw_<i>.ppm) and fails when any frame's mean
-# absolute difference from its golden is over 0.02 (tools/ppm_diff.py), so the two shader paths that are
+# absolute difference from its golden is over 0.003 (tools/ppm_diff.py), so the two shader paths that are
 # kept in sync by hand in data/effects/pixel.effect (the OpenGL march()/reflMarch() and the D3D11 shared
 # loop) cannot drift apart unnoticed. Run this after any intended change to the picture (and check it
 # against the reference first: sh tools/parity.sh), then commit tests/golden. Never while OBS is open.

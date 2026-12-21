@@ -41,7 +41,10 @@ Open the source's **Properties**:
 
 - **Place**: one of the 18 places, or **Journey**. A change never cuts: the new place grows in object by
   object along the path ahead (trees, flowers, ground and horizon), over the **Grow-in** time, while the
-  flight carries on.
+  flight carries on. It starts 70 units ahead of the camera, so at Speed 1 with the default Grow-in: the
+  horizon and the light start to turn at once and take about 19 s; the new place's first trees and flowers
+  appear at the far edge of the view after about 17 s; you fly into it after about 44 s, and it is all
+  around you after about 63 s. Higher Speed shortens all of these.
 - **Journey**: wanders on its own to a neighbouring place (from the forest to the birch grove, from the
   prairie to the meadow, and so on), so the flight travels through related landscapes. Each place grows in
   and then holds for about 48 s of flight: a new place about every 65 s at Speed 1 with the default
@@ -56,14 +59,16 @@ Open the source's **Properties**:
   drum hits (0 to 100 %, 70 by default).
 - **Hold**: keeps the flight at its base pace whatever the music does. The flight never stops.
 - **Pixel size**: the size the scene is drawn at before it is scaled up: 320 x 180 (chunkiest, lightest),
-  480 x 270 (the default) or 640 x 360 (finer, more GPU).
+  480 x 270 (the default) or 640 x 360 (finer, more GPU). Pair it with the Resolution for whole-number
+  scaling, where every pixel is the same size: 480 x 270 with 1920 x 1080 (4x); 320 x 180 (4x) or
+  640 x 360 (2x) with 1280 x 720.
 - **Grow-in**: how long a new place takes to grow in at Speed 1, 4 to 30 s (19 by default). The length is
   fixed when the grow-in starts. A change asked for during a grow-in waits for it to finish; the latest
   request wins.
-- **Resolution**: 1280 x 720 or 1920 x 1080.
+- **Resolution**: 1920 x 1080 (the default) or 1280 x 720.
 
 A source saved by the previous version of Overgrowth opens on the place closest to its old look (or on
-Journey if it auto-cycled).
+Journey if it auto-cycled). Its look hotkeys are gone: bind the place hotkeys again in Settings > Hotkeys.
 
 ## Hotkeys
 
@@ -73,7 +78,9 @@ In OBS **Settings > Hotkeys**, listed under the source's name:
 - one per place (*Overgrowth: Old-growth forest* and so on), so each song can map straight to a key;
 - *Overgrowth: Journey on/off*.
 
-A place chosen by hotkey or by Journey shows up in the Place setting too.
+A place chosen by hotkey shows up in the Place setting too. While Journey runs, the setting stays on Journey
+(the places it picks are not written back). A hotkey place takes as long to arrive as a Place change (see
+Place above): bind keys a little ahead of the song.
 
 ## Audio
 
@@ -131,7 +138,8 @@ cmake -S . -B build && cmake --build build -j2 && ctest --test-dir build
 
 `ctest` runs the core tests and `host`, which loads the plugin into the real libobs headless and checks
 it frame by frame: every place, time, season and weather, the grow-in, Drift, far flight and the audio
-push (`build/og_host_test`; snapshots land in `build/host`, and `sh tools/contact.sh build/host` tiles
+push, plus `glide` and `drift_rt` (named runs) that check setting changes and Drift for one-frame jumps per
+8 x 8 tile of a pinned view (`build/og_host_test`; snapshots land in `build/host`, and `sh tools/contact.sh build/host` tiles
 the places into a contact sheet). `sh tools/parity.sh` compares the plugin with the reference mockup
 in headless Chrome and writes a side-by-side sheet to `out/parity.png`. `sh tools/golden.sh` redraws the
 OpenGL golden frames in `tests/golden` that Windows CI compares its Direct3D frames with; run it after any

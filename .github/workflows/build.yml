@@ -99,12 +99,15 @@ jobs:
 
       - name: D3D11 frames against the OpenGL goldens
         shell: pwsh
+        env:
+          HOST_CASES: ${{ github.event.inputs.cases || 'migrate,deriv_orient,places_render,places_distinct,growin,resize,compile' }}
         run: |
           # the compile case drew tools/parity_states.txt under D3D11; tests/golden holds the same states drawn
           # on OpenGL (tools/golden.sh). The two backends run separate march loops in pixel.effect.
-          if (-not (Test-Path out\host\compile_draw_0.ppm)) { Write-Host "compile case not run: skipped"; exit 0 }
+          if (($env:HOST_CASES -split ',') -notcontains 'compile') { Write-Host "compile not in the cases: skipped"; exit 0 }
+          if (-not (Test-Path out\host\compile_draw_0.ppm)) { Write-Host "compile ran but drew no frames"; exit 1 }
           $n = (Get-Content tools\parity_states.txt | Where-Object { $_.Trim() }).Count
-          python tools/ppm_diff.py "tests/golden/gl_%d.png" "out/host/compile_draw_%d.ppm" $n --limit 0.02
+          python tools/ppm_diff.py "tests/golden/gl_%d.png" "out/host/compile_draw_%d.ppm" $n --limit 0.003
           exit $LASTEXITCODE
 
       - name: Snapshots to PNG

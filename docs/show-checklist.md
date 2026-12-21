@@ -6,7 +6,7 @@ Run this on your own setup before show day. Tick as you go.
 
 - [ ] `sh tools/install.sh`, then quit OBS fully (Cmd+Q) and reopen it.
 - [ ] **Sources > + > Overgrowth** (it appears with no input video needed).
-- [ ] Open the source's **Properties**. Set **Resolution** to the canvas size and leave **Pixel size** at 480 x 270.
+- [ ] Open the source's **Properties**. Leave **Resolution** at 1920 x 1080 and **Pixel size** at 480 x 270 (an exact 4x). On a 1280 x 720 canvas use 320 x 180 or 640 x 360.
 - [ ] Under **Audio**, set **Audio source** to Desktop Audio (or the mixer input that carries the music).
 - [ ] Play a song. The flight should speed up on the low end and settle back to its base pace in silence. Adjust **Sensitivity**, **Bass**, **Mid**, **High** and **Music amount** until it moves the way you like.
 
@@ -27,7 +27,7 @@ Run this on your own setup before show day. Tick as you go.
 
 - [ ] **Settings > Hotkeys**, under the source's name: set *Overgrowth: next place*, *Overgrowth: previous place* and *Overgrowth: Journey on/off*.
 - [ ] Set a key for each place you want to jump to directly (*Overgrowth: Old-growth forest* and so on), one per song if that suits the set.
-- [ ] Press each key mid-song. The place should grow in and the **Place** setting should follow.
+- [ ] Press each key mid-song. The place should grow in and the **Place** setting should follow. At Speed 1 the horizon starts to turn at once, the new place's first trees show after about 17 s and you are in it after about 45 s: press a little ahead of the song.
 
 ## Frame time in real OBS
 
@@ -52,6 +52,7 @@ Run this on your own setup before show day. Tick as you go.
 
 ## Show day
 
+- [ ] Add (or show) the Overgrowth source before doors. After a plugin update the first draw on this Mac takes about 2 to 3 s once (the shader compiles); do it before the audience is in.
 - [ ] Confirm the audio source still shows movement on the meters before doors.
 - [ ] Re-check Stats once on the show machine at the show resolution.
 - [ ] Confirm every hotkey you plan to use still fires.
