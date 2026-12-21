@@ -97,6 +97,16 @@ jobs:
             ForEach-Object { $_.Line } | Select-Object -Unique
           exit $code
 
+      - name: D3D11 frames against the OpenGL goldens
+        shell: pwsh
+        run: |
+          # the compile case drew tools/parity_states.txt under D3D11; tests/golden holds the same states drawn
+          # on OpenGL (tools/golden.sh). The two backends run separate march loops in pixel.effect.
+          if (-not (Test-Path out\host\compile_draw_0.ppm)) { Write-Host "compile case not run: skipped"; exit 0 }
+          $n = (Get-Content tools\parity_states.txt | Where-Object { $_.Trim() }).Count
+          python tools/ppm_diff.py "tests/golden/gl_%d.png" "out/host/compile_draw_%d.ppm" $n --limit 0.02
+          exit $LASTEXITCODE
+
       - name: Snapshots to PNG
         if: success() || failure()
         continue-on-error: true

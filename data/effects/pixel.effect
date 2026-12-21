@@ -59,6 +59,9 @@ uniform float ONE = 1.0;  // loop bound key: always 1 (see above); the C side ma
 // the plugin's two additions to the reference (defaults give the reference picture exactly):
 uniform float LIFT = 0.0; // kick light: added to the sky ramp index and the moon disc (dithered ramp steps, eased on the CPU); the day sun is already the top step
 uniform float SWAY = 1.0; // shimmer: scales the grass / foliage sway amplitude
+// perf only: the largest particle scale in px, OG_PETAL_MAX_SCALE x og_particle_scl(h) (og_world.h), set by
+// og_pixel_upload; particles() derives its reject bound from it
+uniform float PMAX = 3.0;
 
 // ---- Upscale ----
 uniform texture2d image;
@@ -841,6 +844,9 @@ struct Wt {
 // compiles trees() twice in well under a second; the shared loop costs ~1 ms a frame on the GPU). The
 // D3D11 path below shares one loop because fxc's first-load compile time grows with each trees() copy. Same
 // steps, same order, same picture.
+// KEEP IN SYNC with the D3D11 march() in the #else branch below: any change to a step (stage switches, the
+// terrain test, objectsPre/trees/redwoods, groundHit, shadeWater's start, reflMarch) goes in both. Windows CI
+// compares its D3D11 frames with OpenGL goldens (tests/golden, tools/golden.sh) at 0.02, which catches drift.
 void reflMarch(inout Ctx G,inout Wt W){
  // shadeWater's start
  float3 p=G.HP;
@@ -890,6 +896,8 @@ void march(inout Ctx G,inout Wt W){
 // march() and reflMarch() in one loop, so trees() is emitted once: pass 0 is the reference's march() (68
 // steps); when it ends on water, the start of shadeWater (params, reflected ray) runs and pass 1 is its
 // reflMarch() (10 steps) from the hit point. Each pass counts its own steps exactly as its loop did.
+// KEEP IN SYNC with the OpenGL march()/reflMarch() in the #ifdef _OPENGL branch above (same steps; CI's
+// golden-frame check compares this path's frames with that one's, see tools/golden.sh).
 void march(inout Ctx G,inout Wt W){
  int zi=int(floor(G.RO.z/S0))+1;
  int st=1;float tp=.02;
@@ -1174,11 +1182,11 @@ float3 waterB(inout Ctx G,float3 p,float t,float3 rc,bool ice,float still){
 
 // ---------- overlays ----------
 void particles(inout Ctx G,inout float3 col){
- float pr=7.*max(1.,floor(R.y/270.+.5))+1.;
+ float pr=3.5*PMAX+1.; // perf: the reference's 3.5-cell test below at the largest scale, plus a pixel
  for(int i=0;i<40;i++){if(i>=NP)break;
   float4 a=ptTex.Load(int3(i,0,0));
-  // perf: reject on row 0 alone before loading row 1. Scale b.w is at most 2 x max(1, round(h / 270)) (see
-  // og_particles), so this test only drops particles the reference's own test below drops too.
+  // perf: reject on row 0 alone before loading row 1. Scale b.w is at most PMAX (see og_particles), so this
+  // test only drops particles the reference's own test below drops too.
   float2 d0=G.Q-floor(a.xy);
   if(abs(d0.x)>pr||abs(d0.y)>pr)continue;
   if(a.z>G.HT)continue;

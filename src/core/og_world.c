@@ -743,9 +743,9 @@ int og_particles(const og_wstate *st, const og_cam *cam, int w, int h, float F, 
 	double p[OG_NPARAM][4];
 	p_at(st, cam->z + 8, pa, pb, p);
 	int night = tp.night > .5;
-	double scl = floor(h / 270.0 + .5);
-	if (scl < 1)
-		scl = 1;
+	double scl = og_particle_scl(h);
+	/* Petals: butterflies and fireflies leave OG_PETAL_RESERVE slots for the petals pushed last */
+	int lim = st->weather == 4 ? OG_NPART - OG_PETAL_RESERVE : OG_NPART;
 	double pr[3];
 	/* birds: flocks crossing the sky */
 	if (!night && st->weather != 2) {
@@ -779,7 +779,7 @@ int og_particles(const og_wstate *st, const og_cam *cam, int w, int h, float F, 
 			double x = path_x(z) + side * (.5 + 2.5 * hsh(m, k + 20)) + .3 * sin(T * .7 + k);
 			double y = center_y(st, z, pa, pb) + .25 + .5 * hsh(m, k + 40) + .12 * sin(T * 2.3 + k) +
 				   .05 * sin(T * 9 + k);
-			if (proj(&C, x, y, z, pr) && pr[2] < 18)
+			if (proj(&C, x, y, z, pr) && pr[2] < 18 && C.n < lim)
 				push(&C, pr[0], pr[1], pr[2], 1, fmod(floor(T * 8 + k), 2), 0, 0, pr[2] < 4 ? 2 * scl : scl);
 		}
 	}
@@ -794,7 +794,7 @@ int og_particles(const og_wstate *st, const og_cam *cam, int w, int h, float F, 
 			double pulse = sin(T * 1.3 * (.6 + hsh(k, 3)) + k * 2.1) * .5 + .5;
 			if (pulse < .35)
 				continue;
-			if (proj(&C, x, y, z, pr) && pr[2] < 22)
+			if (proj(&C, x, y, z, pr) && pr[2] < 22 && C.n < lim)
 				push(&C, pr[0], pr[1], pr[2], 2, pulse > .75 ? 1 : 0, 0, 0, scl);
 		}
 	}
@@ -802,25 +802,31 @@ int og_particles(const og_wstate *st, const og_cam *cam, int w, int h, float F, 
 	int autumn = st->season == 2, spring = st->season == 0;
 	if (st->weather == 4) {
 		/* the Petals weather: the plugin's one deliberate change from the reference, where its 14 petals
-		 * (up to 16 u ahead, falling from 6.5 u up) touch ~0.01 % of the frame. Here up to 24 petals drift
-		 * within 11 u, fall through the height of the view, take the bright pinks of the blossom ramp
-		 * (poppy reds where poppies grow) and draw at 2x within 10 u: a 4x2 px petal at 480x270. The
-		 * leaves of spring and autumn without Petals are the reference's (below). */
-		for (int k = 0; k < 24; k++) {
-			double sp2 = 10, base = hsh(k, 4) * sp2;
+		 * (up to 16 u ahead, falling from 6.5 u up) touch ~0.01 % of the frame. Here 36 petals drift
+		 * within 13 u and about 3.5 u either side of the path, tumble (the three sprite frames) and sway
+		 * in the wind as they fall past eye height into the grass, take the bright pinks of the blossom
+		 * ramp (poppy reds where poppies grow) and draw at 2x within 13 u and OG_PETAL_MAX_SCALE (3x)
+		 * within 5 u: a 6x3 px petal at 480x270, 24x12 at 1080p. The leaves of spring and autumn without
+		 * Petals are the reference's (below). */
+		for (int k = 0; k < 36; k++) {
+			double sp2 = 8, base = hsh(k, 4) * sp2;
 			double m = floor((cam->z + 1 - base) / sp2);
 			double z = base + (m + 1) * sp2;
-			double fall = .3 + .2 * hsh(k, 5);
-			double yy = fmod(T * fall + hsh(k, 6) * 5, 5);
-			double y = center_y(st, z, pa, pb) + 4.2 - yy;
-			double x = path_x(z) + (hsh(m, k + 80) - .5) * 4.5 + .6 * sin(T * .9 + k * 1.7) + .25 * sin(T * 2.3 + k);
+			/* falling from 1.8 u over the eye to 0.35 u over the ground (into the grass and flowers), so
+			 * they cross the view in front of the ground rather than behind it */
+			double top = p[4][1] + 1.8, bot = .35, rg = top - bot;
+			double fall = .25 + .15 * hsh(k, 5);
+			double yy = fmod(T * fall + hsh(k, 6) * rg, rg);
+			double y = center_y(st, z, pa, pb) + top - yy;
+			double x = path_x(z) + (hsh(m, k + 80) - .5) * 7 + .6 * sin(T * .9 + k * 1.7) + .25 * sin(T * 2.3 + k);
 			double rm = 8, ri = 2 + floor(hsh(m, k) * 4);
 			if (!autumn) {
 				rm = p[2][2] > .5 ? 14 : 21;
 				ri = 3 + floor(hsh(m, k) * 2);
 			}
-			if (proj(&C, x, y, z, pr) && pr[2] < 14)
-				push(&C, pr[0], pr[1], pr[2], 3, fmod(floor(T * 3 + k), 3), rm, ri, pr[2] < 10 ? 2 * scl : scl);
+			if (proj(&C, x, y, z, pr) && pr[2] < 13)
+				push(&C, pr[0], pr[1], pr[2], 3, fmod(floor(T * 3 + k), 3), rm, ri,
+				     (pr[2] < 5 ? OG_PETAL_MAX_SCALE : 2) * scl);
 		}
 	} else if (autumn || spring) {
 		for (int k = 0; k < 7; k++) {

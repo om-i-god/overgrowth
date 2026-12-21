@@ -19,7 +19,7 @@ Run this on your own setup before show day. Tick as you go.
 
 ## Try Journey
 
-- [ ] Set **Place** to **Journey** and let it run for a few minutes. It should wander to a neighbouring place about once a minute.
+- [ ] Set **Place** to **Journey** and let it run for a few minutes. It should move on to a neighbouring place about every minute (sooner at higher Speed).
 - [ ] Set **Time** to **Drift** with it and watch the light move through the day.
 - [ ] **Hold** keeps the flight at its base pace if you want it steady for a moment.
 

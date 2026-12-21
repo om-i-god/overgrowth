@@ -106,6 +106,20 @@ typedef struct og_frame_uniforms {
 } og_frame_uniforms;
 void og_frame(const og_wstate *s, int w, int h, og_frame_uniforms *u, og_cam *cam);
 
+/* particle scale unit at internal height h: the reference's max(1, round(h / 270)) */
+static inline int og_particle_scl(int h)
+{
+	int s = (int)(h / 270.0 + .5);
+	return s < 1 ? 1 : s;
+}
+/* the largest particle scale, in og_particle_scl units: the Petals weather's nearest petals (birds 1,
+ * butterflies and the reference's leaves 2). The shader's particle reject bound comes from it (uniform PMAX,
+ * set by og_pixel_upload), so a larger sprite must raise it here. */
+#define OG_PETAL_MAX_SCALE 3
+/* the Petals weather keeps this many of the OG_NPART slots for petals (butterflies and fireflies stop
+ * short of them) */
+#define OG_PETAL_RESERVE 24
+
 /* particles: pt = [x, y, z, type], pf = [frame, ramp, ramp index, scale]; returns the count (<= 40).
  * F = h * 0.9, hzp = og_frame's hz_px. */
 int og_particles(const og_wstate *s, const og_cam *c, int w, int h, float F, float hzp, float pt[OG_NPART][4],

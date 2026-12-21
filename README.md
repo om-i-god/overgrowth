@@ -42,8 +42,10 @@ Open the source's **Properties**:
 - **Place**: one of the 18 places, or **Journey**. A change never cuts: the new place grows in object by
   object along the path ahead (trees, flowers, ground and horizon), over the **Grow-in** time, while the
   flight carries on.
-- **Journey**: wanders on its own to a neighbouring place about once a minute (from the forest to the birch
-  grove, from the prairie to the meadow, and so on), so the flight travels through related landscapes.
+- **Journey**: wanders on its own to a neighbouring place (from the forest to the birch grove, from the
+  prairie to the meadow, and so on), so the flight travels through related landscapes. Each place grows in
+  and then holds for about 48 s of flight: a new place about every 65 s at Speed 1 with the default
+  Grow-in, sooner at higher Speed.
 - **Time**: dawn, day, golden hour, dusk or night, or **Drift**, which moves slowly through the day (about
   70 s per step, night wrapping back to dawn). A change glides the light over about 3 s.
 - **Season**: spring blossom, summer green, autumn colour or winter snow, for every place. A change glides
@@ -131,8 +133,16 @@ cmake -S . -B build && cmake --build build -j2 && ctest --test-dir build
 it frame by frame: every place, time, season and weather, the grow-in, Drift, far flight and the audio
 push (`build/og_host_test`; snapshots land in `build/host`, and `sh tools/contact.sh build/host` tiles
 the places into a contact sheet). `sh tools/parity.sh` compares the plugin with the reference mockup
-in headless Chrome and writes a side-by-side sheet to `out/parity.png`. `og_host_test ... budget` times
-the shader per place. The core alone builds without OBS: `cmake -S . -B build -DOVERGROWTH_BUILD_PLUGIN=OFF`.
+in headless Chrome and writes a side-by-side sheet to `out/parity.png`. `sh tools/golden.sh` redraws the
+OpenGL golden frames in `tests/golden` that Windows CI compares its Direct3D frames with; run it after any
+intended change to the picture. The core alone builds without OBS:
+`cmake -S . -B build -DOVERGROWTH_BUILD_PLUGIN=OFF`.
+
+`og_host_test <plugin> <out> budget` times the shader per place: the Draw alone at 480 x 270 and 640 x 360
+(the best of 8 batches of 60 frames; the target is 8 ms at 480 x 270), and the whole source at 720p.
+`OG_BUDGET_DRAW_ONLY=1` skips the source timing, `OG_BUDGET_PLACES=poppy,redwood` times only the places
+listed, and `OG_BUDGET_WEATHER=4` times the Draw under that weather (0 clear to 4 petals). Other GPU work
+on the machine skews the numbers, so time with OBS and browsers closed.
 
 Windows (MSVC, from a Developer PowerShell): `tools/fetch-deps.sh` for the headers, then make import
 libraries from an installed OBS and point CMake at them:

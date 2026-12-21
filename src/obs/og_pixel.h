@@ -141,6 +141,7 @@ static inline void og_pixel_upload(og_pixel_fx *fx, const og_pixel_frame *f, int
 	og_pixel_set_f(e, "ONE", 1.0f);
 	og_pixel_set_f(e, "LIFT", f->lift);
 	og_pixel_set_f(e, "SWAY", f->sway);
+	og_pixel_set_f(e, "PMAX", (float)(OG_PETAL_MAX_SCALE * og_particle_scl(h)));
 	p = gs_effect_get_param_by_name(e, "palTex");
 	if (p)
 		gs_effect_set_texture(p, fx->pal);

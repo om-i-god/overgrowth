@@ -1466,7 +1466,8 @@ out:
  *     the best of 8 batches of 60 frames back to back, wall time per frame with each batch's last read
  *     back: the GPU cost; the 8 ms target is on 480x270;
  *   source: median of frames 31-150 of a source at that Pixel, 720p output, draw + upscale + 720p readback
- *     (CPU frame build included): informational. OG_BUDGET_DRAW_ONLY=1 skips it (prints 0). */
+ *     (CPU frame build included): informational. OG_BUDGET_DRAW_ONLY=1 skips it (prints 0).
+ * OG_BUDGET_PLACES=<id,...> times only those places; OG_BUDGET_WEATHER=<0..4> draws that weather (default clear). */
 /* OG_BUDGET_PLACES=<id,id,...> times only those places (all when unset) */
 static int budget_place(int p)
 {
@@ -1483,7 +1484,8 @@ static int budget_place(int p)
 static double budget_draw(pixel_fx *fx, gs_texrender_t *td, int place, int w, int h)
 {
 	og_wstate s;
-	pixel_state(&s, (float)place, 1, 1, 0, 10.0);
+	const char *wx = getenv("OG_BUDGET_WEATHER"); /* e.g. 4: time the Draw under Petals */
+	pixel_state(&s, (float)place, 1, 1, wx && *wx ? (float)atof(wx) : 0.0f, 10.0);
 	pixel_upload(fx, &s, w, h);
 	frame f = {0};
 	pixel_pass(fx->e, "Draw", td, w, h, &f); /* warm */
