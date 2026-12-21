@@ -1,51 +1,54 @@
 # Overgrowth show checklist
 
-Run this on your own setup before show day (a live album-release show). Tick as you go.
+Run this on your own setup before show day. Tick as you go.
 
 ## Install and add the source
 
 - [ ] `sh tools/install.sh`, then quit OBS fully (Cmd+Q) and reopen it.
 - [ ] **Sources > + > Overgrowth** (it appears with no input video needed).
-- [ ] Open the source's **Properties**. Set **Resolution** to 1280 x 720 and **Detail** to Standard (half size).
+- [ ] Open the source's **Properties**. Set **Resolution** to the canvas size and leave **Pixel size** at 480 x 270.
 - [ ] Under **Audio**, set **Audio source** to Desktop Audio (or the mixer input that carries the music).
-- [ ] Play a song. The flight should speed up on the low end and settle to a slow idle in silence. Adjust **Sensitivity**, **Bass**, **Mid**, **High** and **Music amount** until it moves the way you like.
+- [ ] Play a song. The flight should speed up on the low end and settle back to its base pace in silence. Adjust **Sensitivity**, **Bass**, **Mid**, **High** and **Music amount** until it moves the way you like.
+
+## Pick a place
+
+- [ ] Step through the 18 places in **Place** with a song playing. Each new place should grow in along the path ahead, never cut.
+- [ ] Try **Time**, **Season** and **Weather** on the places you like (each glides over about 3 s). Note the combinations you want for each song.
+- [ ] Try **Grow-in** short (about 6 s) and long (about 25 s) and pick what suits the set.
+- [ ] Press two place changes in a row during a grow-in. The latest request should win, right after the current one finishes.
+
+## Try Journey
+
+- [ ] Set **Place** to **Journey** and let it run for a few minutes. It should wander to a neighbouring place about once a minute.
+- [ ] Set **Time** to **Drift** with it and watch the light move through the day.
+- [ ] **Hold** keeps the flight at its base pace if you want it steady for a moment.
 
 ## Hotkeys
 
-- [ ] **Settings > Hotkeys**, under the source's name: set *Overgrowth: next look* and *Overgrowth: previous look*.
-- [ ] Set a key for each look you want to jump to directly (*Overgrowth: Frost Hollow* and so on), one per song if that suits the set.
-- [ ] Press each key mid-song. The look should overgrow in place and the **Look** setting should follow.
-
-## Transitions
-
-- [ ] Play a song and change look a few times. Try **Transition (s)** at about 2 (fast) and about 8 (gentle) and pick what suits.
-- [ ] Press two hotkeys in a row during a transition. The latest request should win, right after the current one finishes.
-- [ ] Try **Auto-cycle (minutes)** if you want it hands-off (0 is off). **Hold** keeps the flight at idle pace if you want it still for a moment.
+- [ ] **Settings > Hotkeys**, under the source's name: set *Overgrowth: next place*, *Overgrowth: previous place* and *Overgrowth: Journey on/off*.
+- [ ] Set a key for each place you want to jump to directly (*Overgrowth: Old-growth forest* and so on), one per song if that suits the set.
+- [ ] Press each key mid-song. The place should grow in and the **Place** setting should follow.
 
 ## Frame time in real OBS
 
-- [ ] Open **View > Stats** with Overgrowth on the 720p canvas at Detail = Standard.
-- [ ] Watch **Average time to render frame** and **Missed frames** (and **Skipped frames**) for a few minutes while a look transition runs.
-- [ ] Headless measurements on this Mac were about 10 to 16 ms per frame at Standard under load, against an 8 ms target for 60 fps, so check this on the real show machine.
-- [ ] If frames are missed, choose one: run the canvas at 30 fps, lower **Detail**, or leave as is if it looks fine to you.
+- [ ] Open **View > Stats** with Overgrowth on the show canvas at Pixel size 480 x 270.
+- [ ] Watch **Average time to render frame** and **Missed frames** (and **Skipped frames**) for a few minutes while a place grows in.
+- [ ] Headless, the shader takes about 6.5 to 8 ms per frame at 480 x 270 on this Mac. At a 30 fps canvas there is plenty of room; at 60 fps, check it on the show machine.
+- [ ] If frames are missed, choose one: run the canvas at 30 fps, set **Pixel size** to 320 x 180, or leave as is if it looks fine to you.
 
 ## Projector
 
-- [ ] Send the output to the projector at 720p.
-- [ ] Walk the room, or look from where the audience sits. Check brightness, colour and the lit edges.
-- [ ] Check the look you most want to open with, and the one you most want to close with.
-
-## Looks to judge by eye
-
-- [ ] **Root Choir**: watch it for a minute. It was brightened so it never goes near-black. If it now feels too lit, say so (there is a one-line revert).
-- [ ] **Wildflower Meadow**: it can go 30 to 40 s with only flecks of flowers. Note whether that bothers you.
-- [ ] **Bluebonnet Field**: the spike tips can streak at Speed 2. Note whether that bothers you.
+- [ ] Send the output to the projector at the show resolution.
+- [ ] Try **Time = Drift** at the projector: walk the room through a full dawn-to-night cycle and check that night is still readable and day is not too bright.
+- [ ] Look from where the audience sits. Check brightness, colour and how the pixels read at that distance (try 320 x 180 and 640 x 360 too).
+- [ ] Check the place you most want to open with, and the one you most want to close with.
+- [ ] Try **Weather = Petals** on the projector: the petals should read as drifting blossom from the room.
 
 ## Only if the show runs on Windows
 
 - [ ] Install from the release zip (see the README) and restart OBS.
-- [ ] The first load compiles shaders for about 10 s, once per install. Create the source ahead of time so that wait is not on show day.
-- [ ] Look at a relief-heavy look (Root Choir or Old Growth) and confirm the lighting matches the Mac: lit edges on the same side.
+- [ ] The first load builds the shader once, about 1 to 2 minutes, then it is cached. Open OBS with the source once before the show so that wait is not on show day.
+- [ ] Compare a few places with the Mac and confirm they look the same.
 
 ## Show day
 

@@ -1,52 +1,77 @@
 # Overgrowth
 
-Overgrowth is a self-generating nature-portal source for OBS. It flies you forward, forever, through a
-tunnel of living growth (frost, lichen, roots, water, grass, leaves, ferns, bark and flowers) drawn
-entirely on the GPU. Each layer of the tunnel grows open from its rim as it approaches, the previous
-frame feeds back into the next, and light pours in from the far end. It needs no input video: add the
-source, pick a look, and point it at an audio source so the music steers the flight.
+Overgrowth is a self-generating nature-flight source for OBS. It flies you forward, forever, through
+pixel-art landscapes: forests, meadows, rivers, deserts, coast and snow, each with its own horizon, sky and
+light ahead. Every frame is drawn on the GPU at a low internal resolution through small colour ramps with
+ordered dither, then scaled up to the output with crisp square pixels. It needs no input video: add the
+source, pick a place, and point it at an audio source so the music steers the flight.
 
-![The twelve looks at their defaults](docs/looks.jpg)
+![The eighteen places at day](docs/looks.jpg)
 
-*The twelve looks, left to right and top to bottom, in the order below.*
+*The eighteen places at day in summer, left to right and top to bottom, in the order below.*
 
-## The looks
+## The places
 
-| Look | What grows |
+| Place | What you fly through |
 | --- | --- |
-| Frost Hollow | frost feathers and leaf veins in teal and ice, with an ember at the far end |
-| Lichen Throat | lichen crust and veins in chartreuse and rust over soot |
-| Root Choir | mycelium and veins in oxblood and bone, lit amber |
-| Tide Glass | ripples and erosion channels in ultramarine and foam, with a coral light |
-| Tall Grass | grass blades and moss at dusk, against a low sun |
-| Canopy Light | leaf clusters and boughs backlit by the sun |
-| Fern Hollow | fern fronds and moss in emerald, under a pale light |
-| Old Growth | a hollow trunk of bark, moss and lichen, with tree-ring slices |
-| Wildflower Meadow | grass full of cream and gold wildflower heads |
-| Poppy Fall | poppy petals and stamens in deep and poppy red |
-| Iris Throat | violet iris petal walls with yellow stamens |
-| Bluebonnet Field | bluebonnet spikes, blue and periwinkle on night blue |
+| Old-growth forest | tall brown trunks over ferns and boulders, along a dirt path |
+| Birch grove | white birch trunks with black marks, over ferns and wildflowers |
+| Pine ridge | dark pines and grey boulders, with a jagged ridge behind |
+| Cypress river | cypresses hung with moss along a wide river that mirrors the sky |
+| Fern gully | a creek between stepped rock walls thick with ferns |
+| Tall-grass prairie | golden grass to a flat horizon, lone trees and a towering storm cloud |
+| Wildflower meadow | a dense field of poppies, daisies, coneflowers, firewheels and bluebonnets |
+| Poppy field | red poppies all the way to the horizon |
+| Bluebonnet hill | rolling green hills of bluebonnets and paintbrush, with oaks on the crests |
+| Snow forest | snowy pines and birches along a frozen creek |
+| Hill Country oaks | live oaks and cedar over limestone ledges and dry gold grass |
+| Limestone falls | water stepping down limestone ledges, with falls pouring off the banks |
+| Desert bloom | prickly pear, ocotillo and yucca on red earth, with mesas behind |
+| Coastal dunes | grassy dunes beside the sea, with waves breaking on the beach |
+| Alpine lake | pines around a still lake below snowy peaks |
+| Sunflower field | rows of tall sunflowers either side of a farm track |
+| Redwood giants | enormous red trunks rising out of ferns |
+| Mushroom hollow | giant spotted mushrooms among birches; they glow at night |
 
-## Controls
+Birds cross the sky, butterflies find the flowers, and fireflies come out toward dusk and at night.
+
+## Settings
 
 Open the source's **Properties**:
 
-- **Look**: the look the portal grows. A change never cuts: the new look overgrows every layer in place,
-  nearest layers first, while the flight carries on at the same speed.
-- **Transition (s)**: how long a look change takes, from about 2 s (fast) to 8 s (gentle). A change asked
-  for during a transition starts as soon as the current one finishes; the latest request wins.
-- **Auto-cycle (minutes)**: change to a random look every N minutes, never the same one twice in a row.
-  0 is off.
-- **Speed**: the base flight speed.
-- **Music amount**: how much the music pushes the flight, sways the growth and lifts the light (0 to 100 %).
-- **Hold**: keeps the flight at its slow idle pace whatever the music does. The flight keeps moving.
+- **Place**: one of the 18 places, or **Journey**. A change never cuts: the new place grows in object by
+  object along the path ahead (trees, flowers, ground and horizon), over the **Grow-in** time, while the
+  flight carries on.
+- **Journey**: wanders on its own to a neighbouring place about once a minute (from the forest to the birch
+  grove, from the prairie to the meadow, and so on), so the flight travels through related landscapes.
+- **Time**: dawn, day, golden hour, dusk or night, or **Drift**, which moves slowly through the day (about
+  70 s per step, night wrapping back to dawn). A change glides the light over about 3 s.
+- **Season**: spring blossom, summer green, autumn colour or winter snow, for every place. A change glides
+  over about 3 s.
+- **Weather**: clear, mist, rain, snow or drifting petals, over any place. A change glides over about 3 s.
+- **Speed**: the base flight speed, 0.25 to 3 (1 by default).
+- **Music amount**: how much the music pushes the flight, sways the grass and foliage and lifts the light on
+  drum hits (0 to 100 %, 70 by default).
+- **Hold**: keeps the flight at its base pace whatever the music does. The flight never stops.
+- **Pixel size**: the size the scene is drawn at before it is scaled up: 320 x 180 (chunkiest, lightest),
+  480 x 270 (the default) or 640 x 360 (finer, more GPU).
+- **Grow-in**: how long a new place takes to grow in at Speed 1, 4 to 30 s (19 by default). The length is
+  fixed when the grow-in starts. A change asked for during a grow-in waits for it to finish; the latest
+  request wins.
 - **Resolution**: 1280 x 720 or 1920 x 1080.
-- **Detail**: how finely the flight is drawn before it is scaled to the output. Standard (half size) is the
-  lightest on the GPU; High (3/4 size) and Full draw more pixels.
 
-**Hotkeys** (OBS **Settings > Hotkeys**, listed under the source's name): *Overgrowth: next look*,
-*Overgrowth: previous look*, and one per look (*Overgrowth: Frost Hollow* and so on), so each song can
-map straight to a key. A look chosen by hotkey or auto-cycle shows up in the Look setting too.
+A source saved by the previous version of Overgrowth opens on the place closest to its old look (or on
+Journey if it auto-cycled).
+
+## Hotkeys
+
+In OBS **Settings > Hotkeys**, listed under the source's name:
+
+- *Overgrowth: next place* and *Overgrowth: previous place*;
+- one per place (*Overgrowth: Old-growth forest* and so on), so each song can map straight to a key;
+- *Overgrowth: Journey on/off*.
+
+A place chosen by hotkey or by Journey shows up in the Place setting too.
 
 ## Audio
 
@@ -55,11 +80,10 @@ Under **Audio** in the Properties, **Audio source** names the OBS audio source O
 moves the picture only through smooth, eased signals:
 
 - the low end pushes the flight speed, with momentum;
-- the mids sway the grass, fronds and leaves and speed up the growth;
-- the highs brighten the rim light and the light shafts;
-- drum hits briefly lift the light.
+- the highs sway the grass and foliage, and the mids quicken the sway;
+- drum hits briefly lift the light of the sky, sun and moon by one dithered step.
 
-In silence the flight settles to a slow idle pace. **Sensitivity** scales the whole input, and **Bass**,
+In silence the flight settles back to its base pace. **Sensitivity** scales the whole input, and **Bass**,
 **Mid** and **High** scale each band.
 
 ## Install (macOS)
@@ -89,9 +113,10 @@ It copies `overgrowth\` (the plugin and its effects) into
 `C:\ProgramData\obs-studio\plugins\overgrowth`. Restart OBS, then **Sources > + > Overgrowth**. The
 build targets OBS 33.
 
-On Windows, Direct3D compiles Overgrowth's main shader the first time an Overgrowth source is created
-after installing or updating the plugin; OBS waits for it, which took 8 to 11 s on a GitHub Actions
-Windows runner. OBS keeps the compiled shader in its shader cache, so later loads start at once.
+The first time an Overgrowth source loads on a Windows machine (after installing or updating the plugin),
+Direct3D builds its shader once. That takes about 1 to 2 minutes, during which OBS waits. OBS then keeps
+the compiled shader in its cache, so every later load starts at once. Open OBS with the source once before
+the show.
 
 ## Building
 
@@ -106,8 +131,8 @@ cmake -S . -B build && cmake --build build -j2 && ctest --test-dir build
 it frame by frame: every place, time, season and weather, the grow-in, Drift, far flight and the audio
 push (`build/og_host_test`; snapshots land in `build/host`, and `sh tools/contact.sh build/host` tiles
 the places into a contact sheet). `sh tools/parity.sh` compares the plugin with the reference mockup
-in headless Chrome and writes a side-by-side sheet to `out/parity.png`. The core alone
-builds without OBS: `cmake -S . -B build -DOVERGROWTH_BUILD_PLUGIN=OFF`.
+in headless Chrome and writes a side-by-side sheet to `out/parity.png`. `og_host_test ... budget` times
+the shader per place. The core alone builds without OBS: `cmake -S . -B build -DOVERGROWTH_BUILD_PLUGIN=OFF`.
 
 Windows (MSVC, from a Developer PowerShell): `tools/fetch-deps.sh` for the headers, then make import
 libraries from an installed OBS and point CMake at them:
