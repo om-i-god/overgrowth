@@ -78,6 +78,9 @@ jobs:
           Add-Type -Namespace W -Name E -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetErrorMode(uint m);'
           [W.E]::SetErrorMode(0x8003) | Out-Null
           $env:OG_DATA = "$ws\build\stage\overgrowth\data"
+          # compile case: also draw the parity states (compile_draw_<i>.png in the frames artifact), to diff
+          # against the Mac (tools/ppm_diff.py)
+          $env:OG_PIXEL_STATES = "@$ws\tools\parity_states.txt"
           Copy-Item build\Release\og_host_test.exe $env:OBS_BIN\
           New-Item -ItemType Directory -Force "$ws\out\host" | Out-Null
           Push-Location $env:OBS_BIN

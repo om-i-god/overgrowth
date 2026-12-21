@@ -773,13 +773,14 @@ static void case_audio(void)
 out:;
 }
 
-/* compile (diagnostic, only when named): compiles data/effects/pixel.effect directly (no source), logging
+/* compile (runs only when named; CI's default case list names it): compiles data/effects/pixel.effect directly (no source), logging
  * "[overgrowth] compiled pixel.effect in <ms> ms" (gs_effect_create: fxc on D3D11; on OpenGL the GLSL is
  * compiled there and linked at the first draw, logged separately), then draws both techniques once: Draw at
  * 480x270 with og_world's data textures and uniforms for a state, Upscale of that to 1280x720. Snaps
  * compile_draw.ppm / compile_up.ppm. The state defaults to the mockup's (Old-growth, day, summer, clear,
- * t = 0); OG_PIXEL_STATES="place,time,season,weather,t[;...]" draws more (compile_draw_<i>.ppm), for parity
- * checks against the reference. OG_PIXEL_TIMING=n also times n Draw frames (wall, glFinish via readback). */
+ * t = 0); OG_PIXEL_STATES="place,time,season,weather,t[;...]" or "@tools/parity_states.txt" draws more
+ * (compile_draw_<i>.ppm), for parity checks against the reference (see tools/parity_ref.mjs). OG_PIXEL_TIMING=n
+ * also times n Draw frames (wall, glFinish via readback). */
 typedef struct {
 	gs_effect_t *e;
 	gs_texture_t *pal, *par, *pt;
@@ -949,7 +950,22 @@ static void case_compile(void)
 		pixel_pass(fx.e, "Upscale", tu, OW, OH, &fu);
 		up_ms = (os_gettime_ns() - t0) / 1e6;
 		/* more states for parity checks */
+		/* OG_PIXEL_STATES = "p,t,s,w,t;..." or "@file" (one state per line, e.g. tools/parity_states.txt) */
+		static char sbuf[8192];
 		const char *list = getenv("OG_PIXEL_STATES");
+		if (list && list[0] == '@') {
+			FILE *sf = fopen(list + 1, "rb");
+			size_t n = sf ? fread(sbuf, 1, sizeof(sbuf) - 1, sf) : 0;
+			if (sf)
+				fclose(sf);
+			sbuf[n] = 0;
+			for (char *q = sbuf; *q; q++)
+				if (*q == '\n' || *q == '\r')
+					*q = ';';
+			while (n && sbuf[n - 1] == ';')
+				sbuf[--n] = 0;
+			list = sbuf;
+		}
 		for (int i = 0; list && *list; i++) {
 			float a[5] = {0, 1, 1, 0, 0};
 			sscanf(list, "%f,%f,%f,%f,%f", &a[0], &a[1], &a[2], &a[3], &a[4]);
@@ -962,7 +978,8 @@ static void case_compile(void)
 			write_ppm(&f, nm);
 			frame_free(&f);
 			list = strchr(list, ';');
-			list = list ? list + 1 : NULL;
+			while (list && *list == ';')
+				list++;
 		}
 		int nt = getenv("OG_PIXEL_TIMING") ? atoi(getenv("OG_PIXEL_TIMING")) : 0;
 		if (nt > 0) {

@@ -29,7 +29,7 @@ for f in "$@"; do
 	check "$f" '(^|[^A-Za-z0-9_.])mod[[:space:]]*\(' 'GLSL mod: write x - y*floor(x/y) (pixel.effect: md())'
 	check "$f" '(^|[^A-Za-z0-9_])(float|int|uint)[234][[:space:]]*\([[:space:]]*-?[0-9.]+[[:space:]]*\)' 'splat constructor float2(0): HLSL wants every component'
 	check "$f" '^[[:space:]]*uniform[^;(]*\[' 'uniform array: OBS effects here use data textures (Load at texel centres)'
-	check "$f" '^[[:space:]]*static[[:space:]]' 'static global: the OBS effect parser has no mutable globals (pass a struct)'
+	check "$f" '^[[:space:]]*static[[:space:]]+([^c[:space:]]|c($|[^o])|co($|[^n])|con($|[^s])|cons($|[^t])|const[A-Za-z0-9_])' 'mutable static global: the OBS effect parser has no mutable globals (pass a struct)'
 	check "$f" '(^|[^A-Za-z0-9_])(pass|technique|matrix|vector|string|compile|shared|register)[[:space:]]*[]=;,)<>+*/[-]' 'HLSL keyword used as an identifier'
 done
 exit $status
