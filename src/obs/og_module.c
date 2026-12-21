@@ -6,7 +6,7 @@ OBS_MODULE_USE_DEFAULT_LOCALE("overgrowth", "en-US")
 
 MODULE_EXPORT const char *obs_module_description(void)
 {
-	return "Overgrowth: an endless flight through a grown nature portal, music-reactive, twelve looks";
+	return "Overgrowth: an endless pixel-art flight through eighteen places, music-reactive";
 }
 
 extern struct obs_source_info og_source_info; /* og_source.c */

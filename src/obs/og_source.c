@@ -1,88 +1,116 @@
-/* Overgrowth — the OBS source: an endless flight through a grown nature portal (core/og_flight), drawn by
- * data/effects/flight.effect into a ping-pong feedback pair and finished by data/effects/output.effect.
+/* Overgrowth — the OBS source: an endless pixel-art flight through 18 places (core/og_world, the CPU half of
+ * the approved mockup), drawn by data/effects/pixel.effect: Draw at the pixel size (16:9), then Upscale
+ * (nearest neighbour) to the output.
  *
  * Threads:
  *  - update() (UI thread, sometimes the graphics thread) reads obs_data into a plain og_params under mu.
  *    Nothing else touches obs_data: libobs has no settings lock.
- *  - Hotkeys (hotkey thread), update() and auto-cycle only set `want`, the look asked for (under mu).
- *    video_tick applies it to the flight with og_flight_set_look.
- *  - video_tick and video_render run on the graphics thread and own the flight, the audio-derived
- *    light values and the render targets. og_state reads a snapshot published under mu.
- *  - show/activate set an atomic flag; render clears both feedback buffers if it has not drawn for over
- *    2 ticks (stale trails), never a warm buffer.
- *  - A look from a hotkey or auto-cycle is written back to the `look` setting by a UI-thread task. */
+ *  - Hotkeys (hotkey thread) and update() only set `want`, the place asked for (OG_JOURNEY = Journey),
+ *    under mu. og_view (any thread) stores a view request under mu. video_tick applies both to the world.
+ *  - video_tick and video_render run on the graphics thread and own the world, the glide, the textures and
+ *    the render target. og_state reads a snapshot published under mu.
+ *  - A place from a hotkey is written back to the `place` setting by a UI-thread task.
+ *
+ * Every change eases: a place grows in along the flight path (og_world's band, deferred, latest wins); time,
+ * season and weather glide the palette and the time/weather uniforms over OG_GLIDE_S; Drift eases the
+ * stars (`night`); music eases the speed (tau 0.6 s); the kick only lifts the light. */
 #include <obs-module.h>
 #include <util/bmem.h>
 #include <util/dstr.h>
 #include <util/platform.h>
 #include <util/threading.h>
 #include <graphics/vec2.h>
-#include <graphics/vec3.h>
-#include <graphics/vec4.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
-#include "core/og_flight.h"
-#include "core/og_looks.h"
+#include "core/og_world.h"
+#include "obs/og_pixel.h"
 #include "obs/og_listen.h"
 
 #define T_(s) obs_module_text(s)
-#define OG_DEFAULT_LOOK "grass"
-#define OG_NHOTKEYS (OG_NLOOKS + 2)
+#define OG_JOURNEY OG_NPLACES /* `want`: Journey */
+#define OG_TIME_DRIFT OG_NTIMES /* time setting: Drift */
+#define OG_HK_NEXT OG_NPLACES
+#define OG_HK_PREV (OG_NPLACES + 1)
+#define OG_HK_JOURNEY (OG_NPLACES + 2)
+#define OG_NHOTKEYS (OG_NPLACES + 3)
+#define OG_GLIDE_S 3.0f   /* time / season / weather palette glide */
+#define OG_NIGHT_TAU 1.0f /* Drift: the stars ease toward the reference's snapped night value */
+#define OG_RIPPLE_GAIN 1.2f /* ripple x music speeds the shader clock (sway), as v0.1's sway time */
 
 /* what update() reads from the settings; copied by tick */
 typedef struct og_params {
-	float transition; /* s, 2..8 */
-	int autocycle_min; /* 0 = off */
-	float speed;       /* 0.25..3 */
-	float music;       /* 0..1 */
+	int time;    /* 0..4, OG_TIME_DRIFT */
+	int season, weather;
+	float speed; /* 0.25..3 */
+	float music; /* 0..1 */
 	int hold;
-	int w, h;   /* output size */
-	int iw, ih; /* internal size of the flight pass (detail) */
+	float growin; /* s, 4..30 */
+	int w, h;     /* output size */
+	int iw, ih;   /* pixel size (Draw) */
 } og_params;
+
+/* og_view: a requested view (tests, parity) */
+typedef struct og_view_req {
+	int set; /* a request is waiting */
+	int place, time_set, season, weather, t_set, frozen; /* -1 / 0 = not given */
+	float time;
+	double t;
+} og_view_req;
 
 typedef struct og_source og_source;
 
 typedef struct og_hotkey {
 	og_source *f;
-	int which; /* 0..OG_NLOOKS-1: that look; OG_NLOOKS: next; OG_NLOOKS + 1: previous */
+	int which; /* 0..17: that place; OG_HK_NEXT, OG_HK_PREV, OG_HK_JOURNEY */
 	obs_hotkey_id id;
 } og_hotkey;
+
+/* the time/weather-dependent part of a frame, which the glide interpolates */
+typedef struct og_glide_part {
+	float pal[OG_NRAMPS * OG_RAMP][3];
+	float sun[4], cld[4], xtra01[2], sea[4], wx[4], fog[2], ray;
+} og_glide_part;
 
 struct og_source {
 	obs_source_t *self;
 	og_listen *listen;
 
-	pthread_mutex_t mu; /* guards params, want, look_seen and pub */
+	pthread_mutex_t mu; /* guards params, want, place_seen, view and pub */
 	og_params params;
-	int want;      /* the look asked for (setting, hotkey or auto-cycle) */
-	int look_seen; /* the `look` setting last read: only a change of the setting moves `want` */
+	int want;       /* the place asked for (setting or hotkey), OG_JOURNEY = Journey */
+	int place_seen; /* the `place` setting last read: only a change of the setting moves `want` */
+	og_view_req view;
 	struct {
-		int look_old, look_new, w, h, iw, ih;
-		float mix;
-		double phase;
+		int place, placeB, pending, journey, season, weather, w, h, iw, ih, frozen;
+		double band0, band1, camZ, T;
+		float time, rate, lift, sway, glide;
 	} pub;
-	volatile long width, height; /* get_width/get_height, any thread */
-	volatile long iwidth, iheight; /* the flight pass's internal size (detail), any thread */
-	volatile long clear_req;      /* show/activate: clear the feedback buffers if they went cold */
-	volatile long writeback_queued; /* a writeback of the `look` setting is queued on the UI thread */
+	volatile long width, height;    /* get_width/get_height, any thread */
+	volatile long iwidth, iheight;  /* pixel size, any thread */
+	volatile long writeback_queued; /* a writeback of the `place` setting is queued on the UI thread */
 
 	og_hotkey hk[OG_NHOTKEYS];
 
 	/* graphics thread */
-	og_flight flight;
+	og_wstate world;
 	double forced_dt;
-	int no_earlyout; /* host tests: OG_NO_EARLYOUT=1 at create turns the flight pass's early-outs off */
-	float sway_time, flash, rim_boost;
-	double cycle_t; /* seconds since the last look change (auto-cycle) */
-	unsigned rng;
-	int applied; /* the last `want` handed to the flight */
-	unsigned long long tick_seq, stepped_seq, rendered_seq;
-	int stepped_once;
+	int frozen;  /* og_view "frozen":1: the clock stops (camZ, T, Drift) */
+	int applied; /* the last `want` handed to the world */
+	int a_time, a_season, a_weather; /* the time / season / weather settings applied (a_time -1 = none yet) */
+	float glide;                     /* 0..1 since the last time / season / weather change, 1 = idle */
+	og_glide_part from;              /* the frame shown when the change came (frozen while gliding) */
+	og_wstate from_state;            /* the world's time / season / weather before the change (particles) */
+	og_glide_part last;              /* the last frame's glide part */
+	int have_last;
+	float night_e;  /* the uploaded night (stars) */
+	float dt_last;  /* the last tick's dt (night easing in render) */
+	og_pixel_frame frame, frame_b;
+	unsigned long long tick_seq, drawn_seq;
+	int drawn_once, tw, th;
 
-	gs_effect_t *flight_eff, *out_eff;
-	gs_texrender_t *fb[2];
-	int fb_read, tw, th;
+	og_pixel_fx fx;
+	gs_texrender_t *tr;
 };
 
 /* ------------------------------------------------------------------------------------------- helpers */
@@ -95,70 +123,6 @@ static float clampf(float x, float lo, float hi)
 static float lerpf(float a, float b, float t)
 {
 	return a + (b - a) * t;
-}
-
-static void set_f(gs_effect_t *e, const char *name, float v)
-{
-	gs_eparam_t *p = gs_effect_get_param_by_name(e, name);
-	if (p)
-		gs_effect_set_float(p, v);
-}
-
-static void set_i(gs_effect_t *e, const char *name, int v)
-{
-	gs_eparam_t *p = gs_effect_get_param_by_name(e, name);
-	if (p)
-		gs_effect_set_int(p, v);
-}
-
-static void set_v2(gs_effect_t *e, const char *name, float x, float y)
-{
-	gs_eparam_t *p = gs_effect_get_param_by_name(e, name);
-	if (p) {
-		struct vec2 v;
-		vec2_set(&v, x, y);
-		gs_effect_set_vec2(p, &v);
-	}
-}
-
-static void set_v3(gs_effect_t *e, const char *name, const float c[3])
-{
-	gs_eparam_t *p = gs_effect_get_param_by_name(e, name);
-	if (p) {
-		struct vec3 v;
-		vec3_set(&v, c[0], c[1], c[2]);
-		gs_effect_set_vec3(p, &v);
-	}
-}
-
-static void set_v4(gs_effect_t *e, const char *name, float x, float y, float z, float w)
-{
-	gs_eparam_t *p = gs_effect_get_param_by_name(e, name);
-	if (p) {
-		struct vec4 v;
-		vec4_set(&v, x, y, z, w);
-		gs_effect_set_vec4(p, &v);
-	}
-}
-
-static void set_tex(gs_effect_t *e, const char *name, gs_texture_t *t)
-{
-	gs_eparam_t *p = gs_effect_get_param_by_name(e, name);
-	if (p)
-		gs_effect_set_texture(p, t);
-}
-
-static const og_look *og_look_safe(int i)
-{
-	const og_look *l = og_look_get(i);
-	return l ? l : og_look_get(0);
-}
-
-/* the next pseudo-random number (LCG); 0..65535 */
-static unsigned og_rand(og_source *f)
-{
-	f->rng = f->rng * 1664525u + 1013904223u;
-	return (f->rng >> 16) & 0xFFFFu;
 }
 
 /* graphics thread: compiles data/effects/<name>; NULL (logged) on any failure */
@@ -177,11 +141,24 @@ static gs_effect_t *og_load_effect(const char *name)
 	gs_effect_t *e = gs_effect_create_from_file(path, &err);
 	if (!e)
 		blog(LOG_ERROR, "[overgrowth] compile failed: %s: %s", name, err && *err ? err : "(no message)");
-	else /* the first-load stall: fxc on D3D11, the GLSL compiler on OpenGL */
+	else /* the first-load stall: fxc on D3D11 (cached per machine afterwards), the GLSL compiler on OpenGL */
 		blog(LOG_INFO, "[overgrowth] compiled %s in %.0f ms", name, (os_gettime_ns() - t0) / 1e6);
 	bfree(err);
 	bfree(path);
 	return e;
+}
+
+/* "journey" -> OG_JOURNEY, a place id -> its index, else -1 */
+static int og_want_find(const char *id)
+{
+	if (id && !strcmp(id, "journey"))
+		return OG_JOURNEY;
+	return og_place_find(id);
+}
+
+static const char *og_want_id(int want)
+{
+	return want == OG_JOURNEY ? "journey" : og_place_id(want);
 }
 
 /* ------------------------------------------------------------------------------------------- settings */
@@ -194,47 +171,79 @@ static const char *og_get_name(void *unused)
 
 static void og_defaults(obs_data_t *st)
 {
-	obs_data_set_default_string(st, "look", OG_DEFAULT_LOOK);
-	obs_data_set_default_double(st, "transition", 4.0);
-	obs_data_set_default_int(st, "autocycle_min", 0);
+	obs_data_set_default_string(st, "place", "old_growth");
+	obs_data_set_default_string(st, "time", "day");
+	obs_data_set_default_string(st, "season", "summer");
+	obs_data_set_default_string(st, "weather", "clear");
 	obs_data_set_default_double(st, "speed", 1.0);
 	obs_data_set_default_int(st, "music", 70);
 	obs_data_set_default_bool(st, "hold", false);
+	obs_data_set_default_string(st, "pixel", "480");
+	obs_data_set_default_int(st, "growin", 19);
 	obs_data_set_default_string(st, "resolution", "720p");
-	obs_data_set_default_string(st, "detail", "standard");
 	og_listen_defaults(st);
+}
+
+/* one-time v0.1 migration: `look` (+ `autocycle_min`) -> `place`; the old keys are removed */
+static void og_migrate(obs_data_t *st)
+{
+	if (!st || !obs_data_has_user_value(st, "look"))
+		return;
+	if (!obs_data_has_user_value(st, "place")) {
+		const char *place = og_migrate_place(obs_data_get_string(st, "look"), obs_data_get_int(st, "autocycle_min"));
+		obs_data_set_string(st, "place", place);
+		blog(LOG_INFO, "[overgrowth] migrated look '%s' to place '%s'", obs_data_get_string(st, "look"), place);
+	}
+	obs_data_erase(st, "look");
+	obs_data_erase(st, "autocycle_min");
+}
+
+static void og_list_ids(obs_property_t *p, const char *prefix, int n, const char *(*id)(int))
+{
+	for (int i = 0; i < n; i++) {
+		struct dstr k = {0};
+		dstr_printf(&k, "%s.%s", prefix, id(i));
+		obs_property_list_add_string(p, T_(k.array), id(i));
+		dstr_free(&k);
+	}
 }
 
 static obs_properties_t *og_properties(void *data)
 {
 	(void)data;
 	obs_properties_t *props = obs_properties_create();
-	obs_property_t *p = obs_properties_add_list(props, "look", T_("Look"), OBS_COMBO_TYPE_LIST,
+	obs_property_t *p = obs_properties_add_list(props, "place", T_("Place"), OBS_COMBO_TYPE_LIST,
 						    OBS_COMBO_FORMAT_STRING);
-	for (int i = 0; i < OG_NLOOKS; i++) {
-		const og_look *l = og_look_get(i);
-		obs_property_list_add_string(p, l->name, l->id);
-	}
-	obs_property_set_long_description(p, T_("Look.Help"));
-	p = obs_properties_add_float_slider(props, "transition", T_("Transition"), 2.0, 8.0, 0.1);
-	obs_property_set_long_description(p, T_("Transition.Help"));
-	p = obs_properties_add_int_slider(props, "autocycle_min", T_("AutoCycle"), 0, 30, 1);
-	obs_property_set_long_description(p, T_("AutoCycle.Help"));
+	obs_property_list_add_string(p, T_("Place.Journey"), "journey");
+	for (int i = 0; i < OG_NPLACES; i++)
+		obs_property_list_add_string(p, og_place_name(i), og_place_id(i));
+	obs_property_set_long_description(p, T_("Place.Help"));
+	p = obs_properties_add_list(props, "time", T_("Time"), OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+	og_list_ids(p, "Time", OG_NTIMES, og_time_id);
+	obs_property_list_add_string(p, T_("Time.drift"), "drift");
+	obs_property_set_long_description(p, T_("Time.Help"));
+	p = obs_properties_add_list(props, "season", T_("Season"), OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+	og_list_ids(p, "Season", OG_NSEASONS, og_season_id);
+	p = obs_properties_add_list(props, "weather", T_("Weather"), OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+	og_list_ids(p, "Weather", OG_NWEATHERS, og_weather_id);
 	obs_properties_add_float_slider(props, "speed", T_("Speed"), 0.25, 3.0, 0.05);
 	p = obs_properties_add_int_slider(props, "music", T_("Music"), 0, 100, 1);
 	obs_property_int_set_suffix(p, " %");
 	obs_property_set_long_description(p, T_("Music.Help"));
 	p = obs_properties_add_bool(props, "hold", T_("Hold"));
 	obs_property_set_long_description(p, T_("Hold.Help"));
+	p = obs_properties_add_list(props, "pixel", T_("Pixel"), OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+	obs_property_list_add_string(p, "320 x 180", "320");
+	obs_property_list_add_string(p, "480 x 270", "480");
+	obs_property_list_add_string(p, "640 x 360", "640");
+	obs_property_set_long_description(p, T_("Pixel.Help"));
+	p = obs_properties_add_int_slider(props, "growin", T_("GrowIn"), 4, 30, 1);
+	obs_property_int_set_suffix(p, " s");
+	obs_property_set_long_description(p, T_("GrowIn.Help"));
 	p = obs_properties_add_list(props, "resolution", T_("Resolution"), OBS_COMBO_TYPE_LIST,
 				    OBS_COMBO_FORMAT_STRING);
 	obs_property_list_add_string(p, "1280 x 720", "720p");
 	obs_property_list_add_string(p, "1920 x 1080", "1080p");
-	p = obs_properties_add_list(props, "detail", T_("Detail"), OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
-	obs_property_list_add_string(p, T_("Detail.Standard"), "standard");
-	obs_property_list_add_string(p, T_("Detail.High"), "high");
-	obs_property_list_add_string(p, T_("Detail.Full"), "full");
-	obs_property_set_long_description(p, T_("Detail.Help"));
 	og_listen_properties(props);
 	return props;
 }
@@ -244,37 +253,41 @@ static void og_update(void *data, obs_data_t *st)
 {
 	og_source *f = data;
 	og_params p;
-	p.transition = clampf((float)obs_data_get_double(st, "transition"), 2.0f, 8.0f);
-	long long ac = obs_data_get_int(st, "autocycle_min");
-	p.autocycle_min = ac < 0 ? 0 : ac > 30 ? 30 : (int)ac;
+	const char *tm = obs_data_get_string(st, "time");
+	p.time = tm && !strcmp(tm, "drift") ? OG_TIME_DRIFT : og_time_find(tm);
+	if (p.time < 0)
+		p.time = 1;
+	p.season = og_season_find(obs_data_get_string(st, "season"));
+	if (p.season < 0)
+		p.season = 1;
+	p.weather = og_weather_find(obs_data_get_string(st, "weather"));
+	if (p.weather < 0)
+		p.weather = 0;
 	p.speed = clampf((float)obs_data_get_double(st, "speed"), 0.25f, 3.0f);
+	if (!(p.speed >= 0.25f)) /* NaN */
+		p.speed = 1.0f;
 	long long mu = obs_data_get_int(st, "music");
 	p.music = (mu < 0 ? 0 : mu > 100 ? 100 : (int)mu) / 100.0f;
 	p.hold = obs_data_get_bool(st, "hold") ? 1 : 0;
+	long long gi = obs_data_get_int(st, "growin");
+	p.growin = (float)(gi < 4 ? 4 : gi > 30 ? 30 : gi);
 	const char *res = obs_data_get_string(st, "resolution");
 	int hd = res && !strcmp(res, "1080p");
 	p.w = hd ? 1920 : 1280;
 	p.h = hd ? 1080 : 720;
-	/* detail: the flight pass renders at output height x 0.5 (standard), x 0.75 (high) or x 1 (full);
-	 * the output pass upsamples it (linear) and adds grain and vignette per output pixel */
-	const char *det = obs_data_get_string(st, "detail");
-	int num = det && !strcmp(det, "full") ? 4 : det && !strcmp(det, "high") ? 3 : 2;
-	p.iw = p.w * num / 4;
-	p.ih = p.h * num / 4;
-	if (!(p.transition >= 2.0f)) /* NaN */
-		p.transition = 4.0f;
-	if (!(p.speed >= 0.25f))
-		p.speed = 1.0f;
-	int look = og_look_find(obs_data_get_string(st, "look"));
-	if (look < 0)
-		look = og_look_find(OG_DEFAULT_LOOK);
+	const char *px = obs_data_get_string(st, "pixel");
+	p.iw = px && !strcmp(px, "320") ? 320 : px && !strcmp(px, "640") ? 640 : 480;
+	p.ih = p.iw * 9 / 16;
+	int place = og_want_find(obs_data_get_string(st, "place"));
+	if (place < 0)
+		place = 0;
 
 	pthread_mutex_lock(&f->mu);
 	f->params = p;
-	/* only a change of the setting moves the look: a hotkey's look survives other settings changing */
-	if (look != f->look_seen) {
-		f->look_seen = look;
-		f->want = look;
+	/* only a change of the setting moves the place: a hotkey's place survives other settings changing */
+	if (place != f->place_seen) {
+		f->place_seen = place;
+		f->want = place;
 	}
 	pthread_mutex_unlock(&f->mu);
 	os_atomic_set_long(&f->width, p.w);
@@ -295,12 +308,18 @@ static void og_hotkey_cb(void *data, obs_hotkey_id id, obs_hotkey_t *hotkey, boo
 		return;
 	og_source *f = k->f;
 	pthread_mutex_lock(&f->mu);
-	if (k->which < OG_NLOOKS)
+	/* next / previous step from the place asked for (from the place on screen while Journey runs) */
+	int base = f->want == OG_JOURNEY ? f->pub.place : f->want;
+	if (base < 0 || base >= OG_NPLACES)
+		base = 0;
+	if (k->which < OG_NPLACES)
 		f->want = k->which;
-	else if (k->which == OG_NLOOKS)
-		f->want = (f->want + 1) % OG_NLOOKS;
-	else
-		f->want = (f->want + OG_NLOOKS - 1) % OG_NLOOKS;
+	else if (k->which == OG_HK_NEXT)
+		f->want = (base + 1) % OG_NPLACES;
+	else if (k->which == OG_HK_PREV)
+		f->want = (base + OG_NPLACES - 1) % OG_NPLACES;
+	else /* Journey on / off (off stays on the place on screen) */
+		f->want = f->want == OG_JOURNEY ? base : OG_JOURNEY;
 	pthread_mutex_unlock(&f->mu);
 }
 
@@ -311,16 +330,18 @@ static void og_register_hotkeys(og_source *f)
 		k->f = f;
 		k->which = i;
 		struct dstr name = {0}, desc = {0};
-		if (i < OG_NLOOKS) {
-			const og_look *l = og_look_get(i);
-			dstr_printf(&name, "overgrowth.look.%s", l->id);
-			dstr_printf(&desc, "%s %s", T_("Hotkey.Look"), l->name);
-		} else if (i == OG_NLOOKS) {
+		if (i < OG_NPLACES) {
+			dstr_printf(&name, "overgrowth.place.%s", og_place_id(i));
+			dstr_printf(&desc, "%s %s", T_("Hotkey.Place"), og_place_name(i));
+		} else if (i == OG_HK_NEXT) {
 			dstr_copy(&name, "overgrowth.next");
 			dstr_copy(&desc, T_("Hotkey.Next"));
-		} else {
+		} else if (i == OG_HK_PREV) {
 			dstr_copy(&name, "overgrowth.prev");
 			dstr_copy(&desc, T_("Hotkey.Prev"));
+		} else {
+			dstr_copy(&name, "overgrowth.journey");
+			dstr_copy(&desc, T_("Hotkey.Journey"));
 		}
 		k->id = obs_hotkey_register_source(f->self, name.array, desc.array, og_hotkey_cb, k);
 		dstr_free(&name);
@@ -328,19 +349,21 @@ static void og_register_hotkeys(og_source *f)
 	}
 }
 
-/* og_state(out string json): the flight's state as last published by tick (tests) */
+/* og_state(out string json): the world as last published by tick (tests) */
 static void og_proc_state(void *data, calldata_t *cd)
 {
 	og_source *f = data;
 	pthread_mutex_lock(&f->mu);
-	int lo = f->pub.look_old, ln = f->pub.look_new, w = f->pub.w, h = f->pub.h, iw = f->pub.iw, ih = f->pub.ih;
-	float mix = f->pub.mix;
-	double phase = f->pub.phase;
-	pthread_mutex_unlock(&f->mu);
 	struct dstr j = {0};
-	dstr_printf(&j, "{\"look_old\":%d,\"look_new\":%d,\"mix\":%.6f,\"phase\":%.9f,\"w\":%d,\"h\":%d,"
-		    "\"iw\":%d,\"ih\":%d}",
-		    lo, ln, (double)mix, phase, w, h, iw, ih);
+	dstr_printf(&j,
+		    "{\"place\":%d,\"placeB\":%d,\"band\":[%.6f,%.6f],\"band_active\":%d,\"pending\":%d,\"journey\":%d,"
+		    "\"time\":%.6f,\"season\":%d,\"weather\":%d,\"camZ\":%.6f,\"T\":%.6f,\"speed_eff\":%.6f,"
+		    "\"lift\":%.6f,\"sway\":%.6f,\"glide\":%.6f,\"frozen\":%d,\"w\":%d,\"h\":%d,\"iw\":%d,\"ih\":%d}",
+		    f->pub.place, f->pub.placeB, f->pub.band0, f->pub.band1, f->pub.band0 < OG_BAND_NONE ? 1 : 0,
+		    f->pub.pending, f->pub.journey, (double)f->pub.time, f->pub.season, f->pub.weather, f->pub.camZ,
+		    f->pub.T, (double)f->pub.rate, (double)f->pub.lift, (double)f->pub.sway, (double)f->pub.glide,
+		    f->pub.frozen, f->pub.w, f->pub.h, f->pub.iw, f->pub.ih);
+	pthread_mutex_unlock(&f->mu);
 	calldata_set_string(cd, "json", j.array);
 	dstr_free(&j);
 }
@@ -354,15 +377,103 @@ static void og_proc_feed(void *data, calldata_t *cd)
 		blog(LOG_WARNING, "[overgrowth] og_feed: unknown pattern '%s'", p ? p : "");
 }
 
+/* the value after "key": in a flat JSON object: a number into *num (returns 1) or a string into str (2); 0 if
+ * absent */
+static int og_json_get(const char *j, const char *key, double *num, char *str, size_t ns)
+{
+	char pat[64];
+	snprintf(pat, sizeof(pat), "\"%s\"", key);
+	const char *p = j ? strstr(j, pat) : NULL;
+	if (!p)
+		return 0;
+	p += strlen(pat);
+	while (*p == ' ' || *p == ':')
+		p++;
+	if (*p == '"') {
+		p++;
+		size_t n = strcspn(p, "\"");
+		snprintf(str, ns, "%.*s", (int)(n < ns - 1 ? n : ns - 1), p);
+		return 2;
+	}
+	char *end = NULL;
+	*num = strtod(p, &end);
+	return end != p ? 1 : 0;
+}
+
+/* og_view(in string json): {"place":"dunes"|3, "time":"night"|3.5, "season":..., "weather":..., "t":10,
+ * "frozen":1}. Applied at the next tick, as the reference's setView: the place shows at once (no band, Journey
+ * off), time / season / weather at once (no glide), t sets T = t and camZ = 300 + t x BASE. "frozen":1 stops
+ * the clock until "frozen":0. Settings changes afterwards apply as usual. */
+static void og_proc_view(void *data, calldata_t *cd)
+{
+	og_source *f = data;
+	const char *j = calldata_string(cd, "json");
+	og_view_req v = {1, -1, 0, -1, -1, 0, -1, 0.0f, 0.0};
+	double n;
+	char s[64];
+	int k = og_json_get(j, "place", &n, s, sizeof(s));
+	v.place = k == 1 ? (int)n : k == 2 ? og_place_find(s) : -1;
+	if (v.place >= OG_NPLACES)
+		v.place = -1;
+	k = og_json_get(j, "time", &n, s, sizeof(s));
+	if (k == 1 && n >= 0 && n < OG_NTIMES)
+		v.time_set = 1, v.time = (float)n;
+	else if (k == 2 && og_time_find(s) >= 0)
+		v.time_set = 1, v.time = (float)og_time_find(s);
+	k = og_json_get(j, "season", &n, s, sizeof(s));
+	v.season = k == 1 ? (int)n : k == 2 ? og_season_find(s) : -1;
+	if (v.season >= OG_NSEASONS)
+		v.season = -1;
+	k = og_json_get(j, "weather", &n, s, sizeof(s));
+	v.weather = k == 1 ? (int)n : k == 2 ? og_weather_find(s) : -1;
+	if (v.weather >= OG_NWEATHERS)
+		v.weather = -1;
+	if (og_json_get(j, "t", &n, s, sizeof(s)) == 1 && isfinite(n))
+		v.t_set = 1, v.t = n;
+	if (og_json_get(j, "frozen", &n, s, sizeof(s)) == 1)
+		v.frozen = n != 0 ? 1 : 0;
+	pthread_mutex_lock(&f->mu);
+	og_view_req old = f->view;
+	if (old.set) { /* two requests before a tick: merge, the newer wins per field */
+		if (v.place < 0)
+			v.place = old.place;
+		if (!v.time_set)
+			v.time_set = old.time_set, v.time = old.time;
+		if (v.season < 0)
+			v.season = old.season;
+		if (v.weather < 0)
+			v.weather = old.weather;
+		if (!v.t_set)
+			v.t_set = old.t_set, v.t = old.t;
+		if (v.frozen < 0)
+			v.frozen = old.frozen;
+	}
+	f->view = v;
+	pthread_mutex_unlock(&f->mu);
+}
+
 /* ------------------------------------------------------------------------------------------- lifecycle */
 
 static void og_publish(og_source *f)
 {
+	const og_wstate *s = &f->world;
 	pthread_mutex_lock(&f->mu);
-	f->pub.look_old = f->flight.look_old;
-	f->pub.look_new = f->flight.look_new;
-	f->pub.mix = og_flight_mix(&f->flight);
-	f->pub.phase = f->flight.phase;
+	f->pub.place = s->place;
+	f->pub.placeB = s->placeB;
+	f->pub.pending = s->pending;
+	f->pub.journey = s->journey;
+	f->pub.season = s->season;
+	f->pub.weather = s->weather;
+	f->pub.band0 = s->band0;
+	f->pub.band1 = s->band1;
+	f->pub.camZ = s->camZ;
+	f->pub.T = s->T;
+	f->pub.time = s->time;
+	f->pub.rate = f->frozen ? 0.0f : s->rate;
+	f->pub.lift = s->lift;
+	f->pub.sway = s->sway;
+	f->pub.glide = f->glide;
+	f->pub.frozen = f->frozen;
 	f->pub.w = (int)os_atomic_load_long(&f->width);
 	f->pub.h = (int)os_atomic_load_long(&f->height);
 	f->pub.iw = (int)os_atomic_load_long(&f->iwidth);
@@ -375,41 +486,60 @@ static void *og_create(obs_data_t *settings, obs_source_t *source)
 	og_source *f = bzalloc(sizeof(*f));
 	f->self = source;
 	pthread_mutex_init(&f->mu, NULL);
-	f->look_seen = -1;
+	f->place_seen = -1;
+	f->applied = -1;
+	f->a_time = -1;
+	f->glide = 1.0f;
 	for (int i = 0; i < OG_NHOTKEYS; i++)
 		f->hk[i].id = OBS_INVALID_HOTKEY_ID;
 	const char *fdt = getenv("OG_FIXED_DT"); /* host tests: a fixed frame time for every tick */
 	f->forced_dt = fdt && *fdt ? atof(fdt) : 0.0;
 	f->forced_dt = f->forced_dt > 0.0 && f->forced_dt <= 1.0 ? f->forced_dt : 0.0;
-	const char *neo = getenv("OG_NO_EARLYOUT");
-	f->no_earlyout = neo && *neo && strcmp(neo, "0") != 0;
-	const char *seed = getenv("OG_SEED"); /* host tests: a reproducible auto-cycle sequence */
-	f->rng = seed && *seed ? ((unsigned)strtoul(seed, NULL, 10) | 1u)
-			       : ((unsigned)(os_gettime_ns() ^ ((uintptr_t)f >> 4)) | 1u);
+	const char *seed = getenv("OG_SEED"); /* host tests: a reproducible Journey */
+	unsigned rng = seed && *seed ? ((unsigned)strtoul(seed, NULL, 10) | 1u)
+				     : ((unsigned)(os_gettime_ns() ^ ((uintptr_t)f >> 4)) | 1u);
+	og_world_init(&f->world, rng);
 	f->listen = og_listen_create();
+	og_migrate(settings);
 	og_update(f, settings);
-	og_flight_init(&f->flight, f->want);
-	f->applied = f->want;
+	/* the first place shows at once (no grow-in from the default) */
+	pthread_mutex_lock(&f->mu);
+	int want = f->want;
+	og_params p = f->params;
+	pthread_mutex_unlock(&f->mu);
+	if (want >= 0 && want < OG_NPLACES)
+		f->world.place = f->world.placeB = want;
+	f->world.speed = p.speed;
+	f->world.growin_s = p.growin;
+	f->applied = want;
+	if (want == OG_JOURNEY)
+		og_journey_set(&f->world, 1);
+	f->a_time = p.time;
+	f->a_season = p.season;
+	f->a_weather = p.weather;
+	f->world.time = p.time == OG_TIME_DRIFT ? 1.0f : (float)p.time;
+	f->world.season = p.season;
+	f->world.weather = p.weather;
+	og_tblend tb;
+	og_time_blend(f->world.time, &tb);
+	f->night_e = tb.night;
 	og_publish(f);
 
 	obs_enter_graphics();
-	f->flight_eff = og_load_effect("flight.effect");
-	f->out_eff = og_load_effect("output.effect");
+	f->fx.e = og_load_effect("pixel.effect");
+	if (f->fx.e && !og_pixel_textures(&f->fx)) {
+		blog(LOG_ERROR, "[overgrowth] could not create the data textures");
+		gs_effect_destroy(f->fx.e);
+		f->fx.e = NULL;
+	}
 	obs_leave_graphics();
 
 	og_register_hotkeys(f);
 	proc_handler_t *ph = obs_source_get_proc_handler(source);
 	proc_handler_add(ph, "void og_state(out string json)", og_proc_state, f);
 	proc_handler_add(ph, "void og_feed(in string pattern)", og_proc_feed, f);
+	proc_handler_add(ph, "void og_view(in string json)", og_proc_view, f);
 	return f;
-}
-
-static void og_destroy_targets(og_source *f)
-{
-	gs_texrender_destroy(f->fb[0]);
-	gs_texrender_destroy(f->fb[1]);
-	f->fb[0] = f->fb[1] = NULL;
-	f->tw = f->th = 0;
 }
 
 static void og_destroy(void *data)
@@ -422,9 +552,9 @@ static void og_destroy(void *data)
 	og_listen_destroy(f->listen); /* unhooks first: no audio callback reaches it afterwards */
 	f->listen = NULL;
 	obs_enter_graphics();
-	og_destroy_targets(f);
-	gs_effect_destroy(f->flight_eff);
-	gs_effect_destroy(f->out_eff);
+	gs_texrender_destroy(f->tr);
+	og_pixel_textures_destroy(&f->fx);
+	gs_effect_destroy(f->fx.e);
 	obs_leave_graphics();
 	pthread_mutex_destroy(&f->mu);
 	bfree(f);
@@ -440,18 +570,13 @@ static uint32_t og_height(void *data)
 	return (uint32_t)os_atomic_load_long(&((og_source *)data)->height);
 }
 
-static void og_show(void *data)
-{
-	os_atomic_set_long(&((og_source *)data)->clear_req, 1);
-}
-
 /* ------------------------------------------------------------------------------------------- tick */
 
 typedef struct og_writeback_ctx {
 	obs_weak_source_t *weak;
 } og_writeback_ctx;
 
-/* UI thread (where the settings are edited): the `look` setting follows a hotkey / auto-cycle look */
+/* UI thread (where the settings are edited): the `place` setting follows a hotkey's place */
 static void og_writeback_task(void *param)
 {
 	og_writeback_ctx *ctx = param;
@@ -463,12 +588,12 @@ static void og_writeback_task(void *param)
 			pthread_mutex_lock(&f->mu);
 			int want = f->want;
 			pthread_mutex_unlock(&f->mu);
-			const og_look *l = og_look_get(want);
+			const char *id = og_want_id(want);
 			obs_data_t *st = obs_source_get_settings(src);
-			if (l && st) {
-				obs_data_set_string(st, "look", l->id);
+			if (id && st) {
+				obs_data_set_string(st, "place", id);
 				pthread_mutex_lock(&f->mu);
-				f->look_seen = want;
+				f->place_seen = want;
 				pthread_mutex_unlock(&f->mu);
 			}
 			obs_data_release(st);
@@ -480,6 +605,59 @@ static void og_writeback_task(void *param)
 	bfree(ctx);
 }
 
+/* the glide part of a computed frame */
+static void og_glide_take(og_glide_part *g, const og_pixel_frame *fr)
+{
+	memcpy(g->pal, fr->pal, sizeof(g->pal));
+	memcpy(g->sun, fr->u.sun, sizeof(g->sun));
+	memcpy(g->cld, fr->u.cld, sizeof(g->cld));
+	g->xtra01[0] = fr->u.xtra[0];
+	g->xtra01[1] = fr->u.xtra[1];
+	memcpy(g->sea, fr->u.sea, sizeof(g->sea));
+	memcpy(g->wx, fr->u.wx, sizeof(g->wx));
+	memcpy(g->fog, fr->u.fog, sizeof(g->fog));
+	g->ray = fr->u.ray;
+}
+
+/* a time / season / weather setting changed: glide from the frame on screen */
+static void og_glide_start(og_source *f)
+{
+	f->from_state = f->world;
+	if (f->have_last) {
+		f->from = f->last;
+		f->glide = 0.0f;
+	}
+}
+
+/* applies an og_view request (graphics thread) */
+static void og_apply_view(og_source *f, const og_view_req *v)
+{
+	og_wstate *s = &f->world;
+	if (v->place >= 0) {
+		og_journey_set(s, 0);
+		s->place = s->placeB = v->place;
+		s->band0 = OG_BAND_NONE;
+		s->band1 = OG_BAND_NONE + 1;
+		s->pending = -1;
+	}
+	if (v->time_set)
+		s->time = v->time;
+	if (v->season >= 0)
+		s->season = v->season;
+	if (v->weather >= 0)
+		s->weather = v->weather;
+	if (v->t_set) {
+		s->T = v->t;
+		s->camZ = 300.0 + v->t * OG_BASE;
+	}
+	if (v->frozen >= 0)
+		f->frozen = v->frozen;
+	f->glide = 1.0f; /* the view is exact: no glide, the reference's night */
+	og_tblend tb;
+	og_time_blend(s->time, &tb);
+	f->night_e = tb.night;
+}
+
 static void og_tick(void *data, float seconds)
 {
 	og_source *f = data;
@@ -487,69 +665,76 @@ static void og_tick(void *data, float seconds)
 	if (!(dt >= 0.0f)) /* NaN */
 		dt = 0.0f;
 	dt = clampf(dt, 0.0f, 0.1f);
+	og_wstate *s = &f->world;
 
 	pthread_mutex_lock(&f->mu);
 	og_params p = f->params;
 	int want = f->want;
-	int from_setting = want == f->look_seen;
+	int from_setting = want == f->place_seen;
+	og_view_req view = f->view;
+	f->view.set = 0;
 	pthread_mutex_unlock(&f->mu);
 
-	/* a new request (setting or hotkey) goes to the flight once (it defers it while a transition runs,
-	 * latest wins); otherwise auto-cycle: after N minutes, a random look other than the current one */
-	int applied = 0;
-	if (want != f->applied && want >= 0 && want < OG_NLOOKS) {
-		og_flight_set_look(&f->flight, want, p.transition);
-		f->applied = want;
-		f->cycle_t = 0.0;
-		applied = !from_setting;
-	} else if (p.autocycle_min > 0) {
-		f->cycle_t += dt;
-		if (f->cycle_t >= p.autocycle_min * 60.0) {
-			int r = (int)(og_rand(f) % (OG_NLOOKS - 1));
-			int next = r >= want ? r + 1 : r;
-			pthread_mutex_lock(&f->mu);
-			if (f->want == want) /* a hotkey since the copy above wins (applied next tick) */
-				f->want = next;
-			else
-				next = -1;
-			pthread_mutex_unlock(&f->mu);
-			if (next >= 0) {
-				og_flight_set_look(&f->flight, next, p.transition);
-				f->applied = next;
-				applied = 1;
-			}
-			f->cycle_t = 0.0;
+	s->speed = p.speed;
+	s->growin_s = p.growin;
+
+	/* a new place request (setting or hotkey): Journey on, or a band toward the place (deferred while a
+	 * band grows in, latest wins) */
+	if (want != f->applied && want >= 0 && want <= OG_JOURNEY) {
+		if (want == OG_JOURNEY) {
+			og_journey_set(s, 1);
+		} else {
+			og_journey_set(s, 0);
+			og_world_request_place(s, want, 0, p.growin);
 		}
-	} else {
-		f->cycle_t = 0.0;
+		f->applied = want;
+		/* a place that did not come from the setting: write it back so Properties shows it */
+		if (!from_setting && !os_atomic_set_long(&f->writeback_queued, 1)) {
+			og_writeback_ctx *ctx = bmalloc(sizeof(*ctx));
+			ctx->weak = obs_source_get_weak_source(f->self);
+			obs_queue_task(OBS_TASK_UI, og_writeback_task, ctx, false);
+		}
 	}
-	/* a look that did not come from the setting: write it back so Properties shows it */
-	if (applied && !os_atomic_set_long(&f->writeback_queued, 1)) {
-		og_writeback_ctx *ctx = bmalloc(sizeof(*ctx));
-		ctx->weak = obs_source_get_weak_source(f->self);
-		obs_queue_task(OBS_TASK_UI, og_writeback_task, ctx, false);
+
+	/* time / season / weather settings: glide to the new values */
+	if (p.time != f->a_time || p.season != f->a_season || p.weather != f->a_weather) {
+		og_glide_start(f);
+		if (p.time != f->a_time && p.time != OG_TIME_DRIFT)
+			s->time = (float)p.time; /* Drift carries on from the time on screen */
+		s->season = p.season;
+		s->weather = p.weather;
+		f->a_time = p.time;
+		f->a_season = p.season;
+		f->a_weather = p.weather;
 	}
+
+	if (view.set)
+		og_apply_view(f, &view);
 
 	og_listen_out out;
 	memset(&out, 0, sizeof(out));
 	og_listen_tick(f->listen, dt, &out);
-	og_drive drive = {p.speed, p.music, fmaxf(out.gust, out.flow), p.hold};
-	og_flight_step(&f->flight, dt, &drive);
+	if (!f->frozen) {
+		og_world_drive(s, dt, fmaxf(out.gust, out.flow), out.kick, out.shimmer, p.music, p.hold);
+		/* ripple speeds the shader clock a little (sway, as v0.1's sway time); the ripple spring is smooth */
+		s->T += (double)dt * OG_RIPPLE_GAIN * clampf(out.ripple, 0.0f, 1.0f) * p.music;
+		if (f->a_time == OG_TIME_DRIFT)
+			og_time_drift(s, dt);
+	}
+	/* every frame, Journey or not: it ends bands and starts the pending request */
+	og_journey_tick(s, dt);
 
-	f->rim_boost = clampf(out.shimmer * p.music, 0.0f, 1.0f);
-	/* hit light: rises toward the hit with a ~40 ms one-pole (about 3 frames, never a one-frame jolt),
-	 * decays as before */
-	f->flash *= powf(0.85f, dt * 60.0f);
-	float hit = clampf(out.kick * p.music * 0.6f, 0.0f, 1.0f);
-	if (hit > f->flash)
-		f->flash += (hit - f->flash) * (1.0f - expf(-dt / 0.04f));
-	f->sway_time += dt * (1.0f + 1.2f * clampf(out.ripple, 0.0f, 1.0f) * p.music);
-	if (!isfinite(f->flash))
-		f->flash = 0.0f;
-	if (!isfinite(f->rim_boost))
-		f->rim_boost = 0.0f;
-	if (!isfinite(f->sway_time))
-		f->sway_time = 0.0f;
+	if (f->glide < 1.0f)
+		f->glide = fminf(1.0f, f->glide + dt / OG_GLIDE_S);
+	/* stars: Drift eases them toward the reference's snapped night value; a fixed time shows it exactly */
+	og_tblend tb;
+	og_time_blend(s->time, &tb);
+	if (f->a_time == OG_TIME_DRIFT && !f->frozen)
+		f->night_e += (tb.night - f->night_e) * (1.0f - expf(-dt / OG_NIGHT_TAU));
+	else
+		f->night_e = tb.night;
+	if (!isfinite(f->night_e))
+		f->night_e = tb.night;
 
 	f->tick_seq++;
 	og_publish(f);
@@ -557,165 +742,102 @@ static void og_tick(void *data, float seconds)
 
 /* ------------------------------------------------------------------------------------------- render */
 
-static void og_clear_tr(gs_texrender_t *tr, int w, int h)
+/* the frame to draw at iw x ih: the world, with the glide, the eased night, LIFT and SWAY */
+static void og_build_frame(og_source *f, int iw, int ih)
 {
-	if (!tr)
-		return;
-	gs_texrender_reset(tr);
-	if (gs_texrender_begin(tr, (uint32_t)w, (uint32_t)h)) {
-		struct vec4 c;
-		vec4_set(&c, 0.0f, 0.0f, 0.0f, 1.0f);
-		gs_clear(GS_CLEAR_COLOR, &c, 0.0f, 0);
-		gs_texrender_end(tr);
+	og_pixel_frame *fr = &f->frame;
+	og_pixel_compute(&f->world, iw, ih, fr);
+	fr->u.sun[2] = f->night_e;
+	if (f->glide < 1.0f) {
+		float g = f->glide, w = g * g * (3.0f - 2.0f * g);
+		const og_glide_part *a = &f->from;
+		for (int i = 0; i < OG_NRAMPS * OG_RAMP; i++)
+			for (int c = 0; c < 3; c++)
+				fr->pal[i][c] = lerpf(a->pal[i][c], fr->pal[i][c], w);
+		for (int k = 0; k < 4; k++) {
+			fr->u.sun[k] = lerpf(a->sun[k], fr->u.sun[k], w);
+			fr->u.cld[k] = lerpf(a->cld[k], fr->u.cld[k], w);
+			fr->u.wx[k] = lerpf(a->wx[k], fr->u.wx[k], w);
+		}
+		fr->u.xtra[0] = lerpf(a->xtra01[0], fr->u.xtra[0], w);
+		fr->u.xtra[1] = lerpf(a->xtra01[1], fr->u.xtra[1], w);
+		/* season index and winter flag are thresholds in the shader: they switch at the midpoint; snow cover
+		 * and blossom amount glide */
+		fr->u.sea[1] = lerpf(a->sea[1], fr->u.sea[1], w);
+		fr->u.sea[3] = lerpf(a->sea[3], fr->u.sea[3], w);
+		if (w < 0.5f) {
+			fr->u.sea[0] = a->sea[0];
+			fr->u.sea[2] = a->sea[2];
+			/* particles (weather, season) from the old settings until the midpoint, on the live camera */
+			og_wstate ps = f->world;
+			ps.time = f->from_state.time;
+			ps.season = f->from_state.season;
+			ps.weather = f->from_state.weather;
+			og_pixel_compute(&ps, iw, ih, &f->frame_b);
+			memcpy(fr->pt, f->frame_b.pt, sizeof(fr->pt));
+			memcpy(fr->pf, f->frame_b.pf, sizeof(fr->pf));
+			fr->np = f->frame_b.np;
+		}
+		fr->u.fog[0] = lerpf(a->fog[0], fr->u.fog[0], w);
+		fr->u.fog[1] = lerpf(a->fog[1], fr->u.fog[1], w);
+		fr->u.ray = lerpf(a->ray, fr->u.ray, w);
 	}
-}
-
-static int og_make_targets(og_source *f, int w, int h)
-{
-	og_destroy_targets(f);
-	f->fb[0] = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
-	f->fb[1] = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
-	if (!f->fb[0] || !f->fb[1]) {
-		og_destroy_targets(f);
-		return 0;
-	}
-	og_clear_tr(f->fb[0], w, h);
-	og_clear_tr(f->fb[1], w, h);
-	f->fb_read = 0;
-	f->tw = w;
-	f->th = h;
-	return 1;
-}
-
-/* the old and new looks' parameters, crossfaded by the transition mix */
-typedef struct og_mixed {
-	const og_look *a, *b;
-	float mix, sky, fall, fb, bump, shafts;
-	float light[3];
-} og_mixed;
-
-static void og_mix_looks(const og_source *f, og_mixed *m)
-{
-	m->a = og_look_safe(f->flight.look_old);
-	m->b = og_look_safe(f->flight.look_new);
-	m->mix = clampf(og_flight_mix(&f->flight), 0.0f, 1.0f);
-	float t = m->mix;
-	m->sky = lerpf(m->a->sky, m->b->sky, t);
-	m->fall = lerpf(m->a->fall, m->b->fall, t);
-	m->fb = lerpf(m->a->feedback, m->b->feedback, t);
-	m->bump = lerpf(m->a->bump, m->b->bump, t);
-	m->shafts = lerpf(m->a->shafts, m->b->shafts, t);
-	for (int c = 0; c < 3; c++)
-		m->light[c] = lerpf(m->a->pal[3][c], m->b->pal[3][c], t);
-}
-
-/* every flight uniform, every draw (libobs clears effect params at the end of a technique) */
-static void og_set_flight_uniforms(og_source *f, const og_mixed *m, gs_texture_t *prev, int w, int h)
-{
-	gs_effect_t *e = f->flight_eff;
-	static const char *const LAYER[OG_NLAYERS] = {"layer0", "layer1", "layer2", "layer3",
-						      "layer4", "layer5", "layer6"};
-	static const char *const PAL_A[4] = {"palA0", "palA1", "palA2", "palA3"};
-	static const char *const PAL_B[4] = {"palB0", "palB1", "palB2", "palB3"};
-	og_layer ly[OG_NLAYERS];
-	og_flight_layers(&f->flight, ly);
-
-	set_tex(e, "prevTex", prev);
-	set_v2(e, "res", (float)w, (float)h);
-	set_f(e, "time", (float)f->flight.t);
-	set_f(e, "swayTime", f->sway_time);
-	for (int j = 0; j < OG_NLAYERS; j++)
-		set_v4(e, LAYER[j], ly[j].d, ly[j].seed_id, ly[j].front, 0.0f);
-	set_i(e, "procA_a", m->a->proc_a);
-	set_i(e, "procB_a", m->a->proc_b);
-	set_i(e, "procA_b", m->b->proc_a);
-	set_i(e, "procB_b", m->b->proc_b);
-	set_f(e, "probB_a", m->a->prob_b);
-	set_f(e, "probB_b", m->b->prob_b);
-	for (int i = 0; i < 4; i++) {
-		set_v3(e, PAL_A[i], m->a->pal[i]);
-		set_v3(e, PAL_B[i], m->b->pal[i]);
-	}
-	set_f(e, "lookMix", m->mix);
-	set_f(e, "sky", m->sky);
-	set_f(e, "fall", m->fall);
-	set_f(e, "fb", m->fb);
-	set_f(e, "bump", m->bump);
-	set_f(e, "rimBoost", f->rim_boost);
-	set_f(e, "flash", f->flash);
-	set_i(e, "noEarlyOut", f->no_earlyout);
-	set_i(e, "nEvals", 2 * OG_NLAYERS); /* the process() loop bound: a uniform so fxc keeps it a loop */
-}
-
-static void og_set_output_uniforms(og_source *f, const og_mixed *m, gs_texture_t *image)
-{
-	gs_effect_t *e = f->out_eff;
-	set_tex(e, "image", image);
-	set_f(e, "time", (float)f->flight.t);
-	set_f(e, "shafts", m->shafts);
-	set_v3(e, "lightCol", m->light);
-	set_f(e, "flash", f->flash);
+	og_glide_take(&f->last, fr);
+	f->have_last = 1;
+	fr->lift = f->world.lift;
+	fr->sway = f->world.sway;
 }
 
 static void og_render(void *data, gs_effect_t *unused)
 {
 	(void)unused;
 	og_source *f = data;
-	if (!f->flight_eff || !f->out_eff)
+	if (!f->fx.e)
 		return; /* compile failed (logged at create): draw nothing */
 	/* the size get_width reports (set by update), so a resize never draws at the old size */
 	int w = (int)os_atomic_load_long(&f->width), h = (int)os_atomic_load_long(&f->height);
 	int iw = (int)os_atomic_load_long(&f->iwidth), ih = (int)os_atomic_load_long(&f->iheight);
 	if (w <= 0 || h <= 0 || iw <= 0 || ih <= 0)
 		return;
-
-	/* the feedback pair lives at the internal size: a resolution or detail change makes a fresh
-	 * (cleared) pair */
-	int force = 0;
-	if (!f->fb[0] || f->tw != iw || f->th != ih) {
-		os_atomic_set_long(&f->clear_req, 0);
-		if (!og_make_targets(f, iw, ih))
+	if (!f->tr) {
+		f->tr = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+		if (!f->tr)
 			return;
-		force = 1;
-	} else if (os_atomic_set_long(&f->clear_req, 0) && f->tick_seq - f->rendered_seq > 2) {
-		/* shown again after a while: the trails are stale. A warm buffer (a studio-mode transition
-		 * activating a source already drawn in preview) keeps its trails. */
-		og_clear_tr(f->fb[0], iw, ih);
-		og_clear_tr(f->fb[1], iw, ih);
-		force = 1;
 	}
 
-	og_mixed m;
-	og_mix_looks(f, &m);
-
-	/* one flight step per OBS frame, however many times the source is drawn; a fresh or cleared pair
-	 * steps at once so it never shows the empty buffer */
-	if (force || !f->stepped_once || f->stepped_seq != f->tick_seq) {
-		f->stepped_seq = f->tick_seq;
-		f->stepped_once = 1;
-		int wr = 1 - f->fb_read;
-		gs_texrender_t *tr = f->fb[wr];
-		gs_texrender_reset(tr);
+	/* one Draw per OBS frame, however many times the source is drawn; a new pixel size draws at once */
+	if (!f->drawn_once || f->drawn_seq != f->tick_seq || f->tw != iw || f->th != ih) {
+		og_build_frame(f, iw, ih);
+		gs_texrender_reset(f->tr);
 		gs_blend_state_push();
 		gs_enable_blending(false);
-		if (gs_texrender_begin(tr, (uint32_t)iw, (uint32_t)ih)) {
+		enum gs_cull_mode cull = gs_get_cull_mode();
+		gs_set_cull_mode(GS_NEITHER);
+		if (gs_texrender_begin(f->tr, (uint32_t)iw, (uint32_t)ih)) {
 			gs_ortho(0.0f, (float)iw, 0.0f, (float)ih, -100.0f, 100.0f);
-			og_set_flight_uniforms(f, &m, gs_texrender_get_texture(f->fb[f->fb_read]), iw, ih);
-			while (gs_effect_loop(f->flight_eff, "Draw"))
+			og_pixel_upload(&f->fx, &f->frame, iw, ih);
+			while (gs_effect_loop(f->fx.e, "Draw"))
 				gs_draw_sprite(NULL, 0, (uint32_t)iw, (uint32_t)ih);
-			gs_texrender_end(tr);
-			f->fb_read = wr;
+			gs_texrender_end(f->tr);
+			f->drawn_seq = f->tick_seq;
+			f->drawn_once = 1;
+			f->tw = iw;
+			f->th = ih;
 		}
+		gs_set_cull_mode(cull);
 		gs_blend_state_pop();
 	}
 
-	f->rendered_seq = f->tick_seq;
-
-	gs_texture_t *img = gs_texrender_get_texture(f->fb[f->fb_read]);
-	if (!img)
+	gs_texture_t *img = gs_texrender_get_texture(f->tr);
+	if (!img || !f->drawn_once)
 		return;
-	og_set_output_uniforms(f, &m, img);
-	while (gs_effect_loop(f->out_eff, "Draw"))
+	gs_effect_t *e = f->fx.e;
+	gs_eparam_t *pi = gs_effect_get_param_by_name(e, "image");
+	if (pi)
+		gs_effect_set_texture(pi, img);
+	og_pixel_set_v2(e, "outSize", (float)w, (float)h);
+	og_pixel_set_v2(e, "inSize", (float)f->tw, (float)f->th);
+	while (gs_effect_loop(e, "Upscale"))
 		gs_draw_sprite(NULL, 0, (uint32_t)w, (uint32_t)h);
 }
 
@@ -729,8 +851,6 @@ struct obs_source_info og_source_info = {
 	.update = og_update,
 	.get_defaults = og_defaults,
 	.get_properties = og_properties,
-	.show = og_show,
-	.activate = og_show,
 	.video_tick = og_tick,
 	.video_render = og_render,
 	.get_width = og_width,

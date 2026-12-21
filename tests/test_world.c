@@ -546,6 +546,114 @@ static void drift_continuity(void)
 	       steps, worst, worst * 255, worst_t, nworst, nworst_t);
 }
 
+/* ---- v0.1 migration ------------------------------------------------------------------------------- */
+
+static void migrate_look(void)
+{
+	static const struct {
+		const char *look, *place;
+	} MAP[] = {{"frost", "snow"},       {"lichen", "mushroom"}, {"roots", "redwood"},     {"tide", "dunes"},
+		   {"grass", "prairie"},    {"canopy", "old_growth"}, {"fern", "gully"},      {"oldgrowth", "old_growth"},
+		   {"meadow", "meadow"},    {"poppy", "poppy"},     {"iris", "meadow"},       {"bluebonnet", "bluebonnet"}};
+	for (size_t i = 0; i < sizeof(MAP) / sizeof(MAP[0]); i++) {
+		int p = og_place_from_look(MAP[i].look);
+		CHECK(p == og_place_find(MAP[i].place), "look %s -> %s (got %d)", MAP[i].look, MAP[i].place, p);
+	}
+	CHECK(og_place_from_look("nope") == -1 && og_place_from_look(NULL) == -1 && og_place_from_look("") == -1,
+	      "unknown look -> -1");
+	/* the settings blob: autocycle_min > 0 becomes Journey, otherwise the mapped place */
+	const char *a = og_migrate_place("tide", 3), *b = og_migrate_place("tide", 0);
+	CHECK(a && !strcmp(a, "journey"), "look=tide autocycle_min=3 -> journey (got %s)", a ? a : "NULL");
+	CHECK(b && !strcmp(b, "dunes"), "look=tide autocycle_min=0 -> dunes (got %s)", b ? b : "NULL");
+	const char *c = og_migrate_place("nope", 0), *d = og_migrate_place("nope", 5);
+	CHECK(c && !strcmp(c, "old_growth"), "unknown look -> old_growth default (got %s)", c ? c : "NULL");
+	CHECK(d && !strcmp(d, "journey"), "unknown look + autocycle -> journey (got %s)", d ? d : "NULL");
+}
+
+/* ---- audio mapping (og_world_drive) --------------------------------------------------------------- */
+
+static void audio_mapping(void)
+{
+	const float dt = 1.0f / 60;
+	og_wstate s;
+	/* silence: BASE x Speed exactly, camZ advances by it */
+	og_world_init(&s, 1);
+	s.speed = 1.5f;
+	double z0 = s.camZ;
+	for (int i = 0; i < 60; i++)
+		og_world_drive(&s, dt, 0, 0, 0, 0.7f, 0);
+	CHECK(near(s.rate, OG_BASE * 1.5, 1e-5), "silent rate %g (want %g)", s.rate, OG_BASE * 1.5);
+	CHECK(near(s.camZ - z0, OG_BASE * 1.5, 1e-3), "silent camZ advance %g over 1 s", s.camZ - z0);
+	CHECK(s.lift == 0 && near(s.sway, 1.0, 1e-9), "silent: lift 0, sway 1 (got %g, %g)", s.lift, s.sway);
+	/* steady push: rate -> BASE x Speed x (1 + 1.5 x music x push) */
+	og_world_init(&s, 1);
+	for (int i = 0; i < 600; i++)
+		og_world_drive(&s, dt, 1, 0, 0, 0.8f, 0);
+	CHECK(near(s.rate, OG_BASE * (1 + 1.5 * 0.8), 1e-3), "pushed rate %g (want %g)", s.rate,
+	      OG_BASE * (1 + 1.5 * 0.8));
+	/* push eases with tau 0.6 s: after 0.6 s about 63 % of the way */
+	og_world_init(&s, 1);
+	for (int i = 0; i < 36; i++)
+		og_world_drive(&s, dt, 1, 0, 0, 1, 0);
+	double frac = (s.rate / OG_BASE - 1) / 1.5;
+	CHECK(frac > 0.58 && frac < 0.68, "push after 0.6 s at %.3f of its target (tau 0.6 s)", frac);
+	/* Hold eases the music out (music_gate), never steps: rate falls to BASE */
+	for (int i = 0; i < 600; i++)
+		og_world_drive(&s, dt, 1, 0, 0, 1, 1);
+	CHECK(near(s.rate, OG_BASE, 1e-3), "held rate %g (want BASE)", s.rate);
+	/* square-wave push (0.5 s period) and Hold toggles (1.3 s): per-step rate change <= 5 % */
+	og_world_init(&s, 1);
+	double worst = 0;
+	float prev = 0;
+	for (int i = 0; i < 60 * 20; i++) {
+		float push = (i / 30) % 2 ? 1.0f : 0.0f;
+		int hold = (i / 78) % 2;
+		og_world_drive(&s, dt, push, 0, 0, 1, hold);
+		if (i) {
+			double r = fabs(s.rate - prev) / prev;
+			if (r > worst)
+				worst = r;
+		}
+		prev = s.rate;
+	}
+	CHECK(worst <= 0.05, "square push + Hold toggles: worst per-step rate change %.4f (bound 0.05)", worst);
+	printf("audio_mapping: worst per-step rate change %.4f under square push + Hold toggles\n", worst);
+	/* lift follows flash with a 40 ms attack (one-pole), never a one-frame jump to the top */
+	og_world_init(&s, 1);
+	og_world_drive(&s, dt, 0, 1, 0, 1, 0);
+	CHECK(s.lift > 0.2f && s.lift < 0.45f, "lift after one 1/60 s frame %.3f (40 ms attack: ~0.34)", s.lift);
+	og_world_init(&s, 1);
+	for (int i = 0; i < 40; i++)
+		og_world_drive(&s, 0.001f, 0, 1, 0, 1, 0);
+	CHECK(s.lift > 0.58f && s.lift < 0.68f, "lift after 40 ms %.3f (want ~0.63)", s.lift);
+	for (int i = 0; i < 60; i++)
+		og_world_drive(&s, dt, 0, 1, 0, 1, 0);
+	CHECK(s.lift > 0.97f && s.lift <= 1.0f, "lift settles at the flash (%.3f)", s.lift);
+	float top = s.lift;
+	og_world_drive(&s, dt, 0, 0, 0, 1, 0);
+	CHECK(s.lift < top && s.lift > top * 0.5f, "lift releases, eased (%.3f -> %.3f)", top, s.lift);
+	for (int i = 0; i < 120; i++)
+		og_world_drive(&s, dt, 0, 0, 0, 1, 0);
+	CHECK(s.lift < 0.01f, "lift rests at 0 (%.4f)", s.lift);
+	/* music 0: no lift, no sway boost, no push */
+	og_world_init(&s, 1);
+	for (int i = 0; i < 120; i++)
+		og_world_drive(&s, dt, 1, 1, 1, 0, 0);
+	CHECK(s.lift == 0 && near(s.sway, 1.0, 1e-6) && near(s.rate, OG_BASE, 1e-6), "music 0: lift %g sway %g rate %g",
+	      s.lift, s.sway, s.rate);
+	/* shimmer strengthens sway, eased */
+	og_world_init(&s, 1);
+	og_world_drive(&s, dt, 0, 0, 1, 1, 0);
+	float s1 = s.sway;
+	for (int i = 0; i < 120; i++)
+		og_world_drive(&s, dt, 0, 0, 1, 1, 0);
+	CHECK(s1 > 1.0f && s1 < s.sway && s.sway > 1.5f, "shimmer sway %.3f -> %.3f", s1, s.sway);
+	/* T advances with dt; NaN inputs are ignored */
+	og_world_init(&s, 1);
+	og_world_drive(&s, 0.05f, NAN, NAN, NAN, NAN, 0);
+	CHECK(near(s.T, 0.05, 1e-6) && isfinite(s.rate) && isfinite(s.lift) && isfinite(s.sway), "T %g, NaN-safe", s.T);
+}
+
 int main(void)
 {
 	if (!load_fixture())
@@ -561,6 +669,8 @@ int main(void)
 	band_spam();
 	journey_runs();
 	drift_continuity();
+	migrate_look();
+	audio_mapping();
 	if (fails) {
 		printf("%d failure(s)\n", fails);
 		return 1;

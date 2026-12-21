@@ -21,6 +21,11 @@
 #define OG_BAND_QUICK 6.0     /* quick (controller L/R) band length, units */
 #define OG_BAND_LEAD 70.0     /* a requested band starts this far ahead of the camera (see og_world.c) */
 #define OG_JOURNEY_HOLD 18.0  /* Journey: units between one band's end and the next band's start */
+#define OG_PUSH_TAU 0.6f      /* music push and Hold easing, seconds (v0.1's eased path) */
+#define OG_LIFT_ATTACK 0.04f  /* kick lift attack, seconds */
+#define OG_LIFT_RELEASE 0.1f  /* kick lift release, seconds (v0.1's 0.85 per 1/60 s frame) */
+#define OG_SWAY_GAIN 1.2f     /* shimmer x music -> sway amplitude boost */
+#define OG_SWAY_TAU 0.3f      /* sway boost easing, seconds */
 
 /* ids (index = id) and display names */
 const char *og_place_id(int i);
@@ -47,6 +52,12 @@ typedef struct og_wstate {
 	int pending;            /* deferred place request (-1 = none); latest wins */
 	int pending_quick;      /* that request's quick flag */
 	float growin_s;         /* Grow-in setting, seconds (band length = growin_s * OG_BASE * speed) */
+	/* og_world_drive (the plugin's audio mapping; the reference has none) */
+	float push_eased;       /* push, one-pole tau OG_PUSH_TAU */
+	float music_gate;       /* 1 music applies .. 0 Hold, eased with the same tau (never steps) */
+	float rate;             /* flight rate this step, u/s (speed_eff) */
+	float lift;             /* kick light lift, ramp steps 0..1 (shader LIFT) */
+	float sway;             /* sway amplitude scale, 1 at rest (shader SWAY) */
 } og_wstate;
 
 typedef struct og_cam {
@@ -108,3 +119,15 @@ int og_world_band_active(const og_wstate *s); /* a band is growing in (until cam
 /* Time = Drift: the reference's journeyTick time advance (1 time unit per 70 s), split out because the
  * plugin's Drift is its own setting */
 void og_time_drift(og_wstate *s, float dt);
+
+/* v0.1 migration: the `look` id -> place index (-1 unknown), and the `place` setting a v0.1 blob becomes
+ * ("journey" when autocycle_min > 0, else the mapped place id, old_growth for an unknown look) */
+int og_place_from_look(const char *look);
+const char *og_migrate_place(const char *look, long long autocycle_min);
+
+/* the audio mapping, one frame: push (0..1, e.g. max(gust, flow)), flash (0..1 kick light), shimmer (0..1),
+ * music (0..1 amount), hold. Advances camZ by rate x dt and T by dt; writes rate, lift, sway.
+ *   rate = OG_BASE x speed x (1 + 1.5 x music x push_eased x music_gate)
+ *   lift follows flash x music (OG_LIFT_ATTACK up, OG_LIFT_RELEASE down); sway = 1 + gain x shimmer x music,
+ *   eased. dt is clamped to 0..0.1; NaN inputs read as 0. */
+void og_world_drive(og_wstate *s, float dt, float push, float flash, float shimmer, float music, int hold);

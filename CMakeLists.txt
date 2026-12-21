@@ -39,8 +39,6 @@ function(og_test name)
   add_test(NAME ${name} COMMAND og_${name}_tests)
 endfunction()
 
-og_test(looks)
-og_test(flight)
 og_test(audio)
 og_test(world)
 

@@ -51,6 +51,9 @@ uniform texture2d palTex; // 216x1 RGBA32F: rgb = P[i] (36 ramps x 6)
 uniform texture2d parTex; // 11x2 RGBA32F: row 0 = PA[i], row 1 = PB[i]
 uniform texture2d ptTex;  // 40x2 RGBA32F: row 0 = PT[i], row 1 = PF[i]
 uniform float ONE = 1.0;  // loop bound key: always 1 (see above); the C side may leave it at its default
+// the plugin's two additions to the reference (defaults give the reference picture exactly):
+uniform float LIFT = 0.0; // kick light: added to the R_SKY / R_SUN ramp index (ramp steps, eased on the CPU)
+uniform float SWAY = 1.0; // shimmer: scales the grass / foliage sway amplitude
 
 // ---- Upscale ----
 uniform texture2d image;
@@ -153,7 +156,7 @@ float n1(float x){float i=floor(x),f=x-i;f=f*f*(3.-2.*f);int c=int(i);return ler
 float n2(float2 p){float2 i=floor(p),f=p-i;f=f*f*(3.-2.*f);int2 c=int2(i);
  return lerp(lerp(hh(c.x,c.y),hh(c.x+1,c.y),f.x),lerp(hh(c.x,c.y+1),hh(c.x+1,c.y+1),f.x),f.y);}
 float bay(float2 q){int2 i=int2(q)&3;int a=(((i.x^i.y)&1)<<1)|(i.y&1);int b=((((i.x^i.y)>>1)&1)<<1)|((i.y>>1)&1);return (float(a*4+b)+.5)/16.;}
-float3 ramp(inout Ctx G,int r,float v){int i=int(floor(clamp(v,0.,1.)*5.+bay(G.Q)));return PP(r*6+min(i,5));}
+float3 ramp(inout Ctx G,int r,float v){float lf=(r==R_SKY||r==R_SUN)?LIFT:0.;int i=int(floor(clamp(v,0.,1.)*5.+bay(G.Q)+lf));return PP(r*6+min(i,5));}
 float3 pal(int r,int i){return PP(r*6+i);}
 bool dth(inout Ctx G,float a,float2 off){return bay(G.Q+off)<a;}
 float sdSeg(float2 p,float2 a,float2 b,out float h){float2 pa=p-a,ba=b-a;h=clamp(dot(pa,ba)/dot(ba,ba),0.,1.);return length(pa-ba*h);}
@@ -339,7 +342,7 @@ bool cypress(inout Ctx G,float lx,float ly,float sc,uint s,float side,float px){
  float bs=rk(s,11)>.5?1.:-1.;float by=H*.62;float bx1=bs*(.9+.3*rk(s,12))*sc;
  if(abs(mx)<span||(lx*bs>0.&&abs(lx)<abs(bx1))){
   float ya=cc.y-cR/1.9*.55*sqrt(max(0.,1.-mx*mx/(span*span)))-.1*sc;
-  float sway=sin(T*.7+lx*3.+float(s&15u))*.03;
+  float sway=sin(T*.7+lx*3.+float(s&15u))*.03*SWAY;
   float colx=(lx+sway*max(ya-ly,0.))/mcw;float ci=floor(colx);float cf=colx-ci;
   uint ms=hs2(int(ci),int(s&4095u));
   float L=(.25+1.5*rk(ms,0)*rk(ms,0))*sc;
@@ -427,7 +430,7 @@ bool sunflowers(inout Ctx G,float wx,float wy,float zw,int zi,int lv,float px,fl
   float wq=0.;float y=wy-terr(G,pc+fx,zw,wq);
   float H=1.45+1.1*rk(s,2);
   if(y<-.05||y>H+.4)continue;
-  float sway=sin(T*.9+zw*.3+fx)*.04;
+  float sway=sin(T*.9+zw*.3+fx)*.04*SWAY;
   float sx=lx-sway*(y/H)*(y/H);
   float2 hp=float2(lx-sway-(rk(s,3)-.5)*.06,y-H);
   float r=.16+.09*rk(s,4);
@@ -746,7 +749,7 @@ bool flowers(inout Ctx G,float wx,float wy,float ly,float zw,int zi,int lv,float
   float r=rk(s,2)*(wp+wb+ww);int sp=0;
   if(r<wp)sp=0;else if(r<wp+wb)sp=1;else{float4 m=G.Pm6;float r2=rk(s,3)*(m.x+m.y+m.z+m.w+1e-4);sp=r2<m.x?2:r2<m.x+m.y?3:r2<m.x+m.y+m.z?4:5;}
   float hf=(.16+.22*rk(s,4))*((sp==1||sp==4)?1.25:1.)*fade;
-  float sway=sin(T*1.3+fx*2.1+zw*.7)*.035;
+  float sway=sin(T*1.3+fx*2.1+zw*.7)*.035*SWAY;
   float2 hp=float2(wx-(fx+sway),ly-hf);
   if(flowerHead(G,sp,hp,px,s,fade))return true;
   if(px<.03&&ly<hf&&ly>0.){float yn=ly/hf;if(abs(wx-(fx+sway*yn*yn))<max(.007,.5*px)){G.M=wz(zw)>bay(G.Q)?R_SB:R_SA;G.SH=.22+.3*yn;return true;}}
@@ -775,7 +778,7 @@ bool grass(inout Ctx G,float wx,float wy,float ly,float zw,int zi,int lv,float p
   float hb=gh*(.3+.7*r*r)*(.7+.6*cm.z*n1(bx*.6+zw*.3))*tr;
   if(ly>hb+(sor?.05:0.)||ly<0.)continue;
   float yn=min(ly/hb,1.);
-  float bend=(sin(T*1.2+bx*1.3+zw*.37)*.6+sin(T*.43+zw*.11)*.4)*.09*hb;
+  float bend=(sin(T*1.2+bx*1.3+zw*.37)*.6+sin(T*.43+zw*.11)*.4)*.09*hb*SWAY;
   float lean=(rk(s,3)-.5)*.5*hb;
   float x=wx-bx-(bend+lean)*yn*yn;
   if(sor){float2 q=float2(x,ly-hb);

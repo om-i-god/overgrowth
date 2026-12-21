@@ -271,6 +271,9 @@ void og_world_init(og_wstate *s, unsigned seed)
 		s->recent[i] = -1;
 	s->pending = -1;
 	s->growin_s = 19;
+	s->music_gate = 1;
+	s->rate = (float)OG_BASE;
+	s->sway = 1;
 }
 
 /* ---- params, path, terrain, camera ---------------------------------------------------------------- */
@@ -929,3 +932,59 @@ void og_journey_set(og_wstate *s, int on)
 }
 
 void og_time_drift(og_wstate *s, float dt) { s->time = (float)fmod(s->time + dt / 70.0, 5.0); }
+
+/* ---- plugin side: v0.1 migration and the audio mapping (not in the reference) --------------------- */
+
+int og_place_from_look(const char *look)
+{
+	static const struct {
+		const char *look, *place;
+	} MAP[] = {{"frost", "snow"},     {"lichen", "mushroom"},  {"roots", "redwood"},       {"tide", "dunes"},
+		   {"grass", "prairie"},  {"canopy", "old_growth"}, {"fern", "gully"},        {"oldgrowth", "old_growth"},
+		   {"meadow", "meadow"},  {"poppy", "poppy"},      {"iris", "meadow"},         {"bluebonnet", "bluebonnet"}};
+	if (!look)
+		return -1;
+	for (size_t i = 0; i < sizeof(MAP) / sizeof(MAP[0]); i++)
+		if (!strcmp(look, MAP[i].look))
+			return og_place_find(MAP[i].place);
+	return -1;
+}
+
+const char *og_migrate_place(const char *look, long long autocycle_min)
+{
+	if (autocycle_min > 0)
+		return "journey";
+	int p = og_place_from_look(look);
+	return og_place_id(p >= 0 ? p : 0);
+}
+
+static float clamp01f(float x) { return x >= 0.0f ? (x <= 1.0f ? x : 1.0f) : 0.0f; } /* NaN -> 0 */
+
+void og_world_drive(og_wstate *s, float dt, float push, float flash, float shimmer, float music, int hold)
+{
+	if (!(dt >= 0.0f))
+		dt = 0.0f;
+	if (dt > 0.1f)
+		dt = 0.1f;
+	push = clamp01f(push);
+	flash = clamp01f(flash);
+	shimmer = clamp01f(shimmer);
+	music = clamp01f(music);
+	float a = 1.0f - expf(-dt / OG_PUSH_TAU);
+	s->push_eased += (push - s->push_eased) * a;
+	s->music_gate += ((hold ? 0.0f : 1.0f) - s->music_gate) * a; /* Hold eases, never steps */
+	float speed = s->speed > 0.0f ? s->speed : 1.0f;
+	s->rate = (float)OG_BASE * speed * (1.0f + 1.5f * music * s->push_eased * s->music_gate);
+	s->camZ += (double)s->rate * dt;
+	s->T += dt;
+	/* kick light: eased attack toward the hit, eased release (never a one-frame step) */
+	float hit = flash * music;
+	float k = hit > s->lift ? OG_LIFT_ATTACK : OG_LIFT_RELEASE;
+	s->lift += (hit - s->lift) * (1.0f - expf(-dt / k));
+	if (!isfinite(s->lift) || s->lift < 1e-6f)
+		s->lift = 0.0f;
+	float sw = 1.0f + OG_SWAY_GAIN * shimmer * music;
+	s->sway += (sw - s->sway) * (1.0f - expf(-dt / OG_SWAY_TAU));
+	if (!isfinite(s->sway))
+		s->sway = 1.0f;
+}
