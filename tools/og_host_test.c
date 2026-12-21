@@ -896,6 +896,26 @@ static void case_compile(void)
 	char *err = NULL;
 	double create_ms = 0, draw_ms = 0, up_ms = 0;
 	obs_enter_graphics();
+	/* OG_PIXEL_FILES="a.effect,b.effect": compile-time experiments, compiled (and timed) first */
+	for (const char *l = getenv("OG_PIXEL_FILES"); l && *l;) {
+		char nm[256], ep[1500];
+		size_t n = strcspn(l, ",");
+		snprintf(nm, sizeof(nm), "%.*s", (int)(n < 255 ? n : 255), l);
+		snprintf(ep, sizeof(ep), "%s/effects/%s", data_dir, nm);
+		char *e2 = NULL;
+		uint64_t s0 = os_gettime_ns();
+		gs_effect_t *x = gs_effect_create_from_file(ep, &e2);
+		if (x)
+			printf("[overgrowth] compiled %s in %.0f ms\n", nm, (os_gettime_ns() - s0) / 1e6);
+		else
+			printf("[overgrowth] (experiment) %s failed after %.0f ms: %.300s\n", nm, (os_gettime_ns() - s0) / 1e6,
+			       e2 && *e2 ? e2 : "(no message)");
+		gs_effect_destroy(x);
+		bfree(e2);
+		l += n;
+		if (*l == ',')
+			l++;
+	}
 	uint64_t t0 = os_gettime_ns();
 	fx.e = gs_effect_create_from_file(path, &err);
 	create_ms = (os_gettime_ns() - t0) / 1e6;

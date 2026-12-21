@@ -180,7 +180,7 @@ float terr(inout Ctx G,float x,float z,out float wat){
  float sea=G.Pm9.x;
  if(sea>0.){float sx=2.6+1.2*n1(z*.031);float ds=x-pc;
   g+=sea*(1.3*smoothstep(1.,4.5,-ds)*(.4+.6*n2(float2(x*.35,z*.22)))-1.5*smoothstep(sx-1.,sx+2.5,ds));}
- if(G.Pm9.y>0.){float fs;float zf=fallsZ(z,fs);float zm=1.-smoothstep(5.,13.,abs(z-zf));
+ if(G.Pm9.y>0.){float fs=0.;float zf=fallsZ(z,fs);float zm=1.-smoothstep(5.,13.,abs(z-zf));
   g+=G.Pm9.y*zm*3.4*smoothstep(rw+.5,rw+1.2,dx)*step(0.,(x-pc)*fs);}
  float wl=(rw>.01||cr>.01||sea>0.)?b-.08:-1e4;
  wat=g<wl?1.:0.;
@@ -228,12 +228,12 @@ bool bare(inout Ctx G,float2 p,float th,float sc,uint s,float side,float px,floa
   float a=(-1.05+2.1*(float(i)+.5)/5.+(rk(s,40+i)-.5)*.35)*spread;
   float L=(1.2+.6*rk(s,45+i))*sc;
   float2 e=o0+float2(sin(a)*1.15,cos(a))*L;
-  float h;float d=sdSeg(p,o0,e,h);float w=max(lerp(.075,.03,h)*sc,.5*px);
+  float h=0.;float d=sdSeg(p,o0,e,h);float w=max(lerp(.075,.03,h)*sc,.5*px);
   float2 m=lerp(o0,e,.55);float a2=a+(rk(s,50+i)>.5?.6:-.6);
   float2 e2=m+float2(sin(a2),cos(a2))*L*.5;
-  float h2;float d2=sdSeg(p,m,e2,h2);float w2=max(.025*sc,.45*px);
+  float h2=0.;float d2=sdSeg(p,m,e2,h2);float w2=max(.025*sc,.45*px);
   float2 e3=e+float2(sin(a-.5),cos(a-.5))*L*.32;
-  float h3;float d3=sdSeg(p,e,e3,h3);
+  float h3=0.;float d3=sdSeg(p,e,e3,h3);
   if(d<w||d2<w2||d3<w2){
    G.M=R_BARK;G.SH=.34+.18*side*sign(p.x)+.08*rk(s,55+i);
    if(SEA.y>.25){float2 dir=normalize(e-o0);float cr=dir.x*(p.y-o0.y)-dir.y*(p.x-o0.x);
@@ -268,7 +268,7 @@ bool oak(inout Ctx G,float lx,float ly,float sc,uint s,float side,float px){
   if(q.x>0.&&q.y<.02*sc&&length(float2(q.x/bw,q.y/(.055*sc)))<1.){G.M=R_FUNGI;G.SH=q.y>-.012*sc?.8:.45-.3*(q.x/bw);
    if(XTRA.z>.5&&rk(s,209+k)<.6){G.M=R_GLOW;G.SH=.5+.4*(q.y/(.055*sc)+1.);}return true;}}}
  if(abs(x)<w&&ly<th+cR*.4&&ly>-.05){barkShade(G,x,ly,w,sc,s,side,px);return true;}
- float h;float bs=rk(s,11)>.5?1.:-1.;
+ float h=0.;float bs=rk(s,11)>.5?1.:-1.;
  float d=sdSeg(float2(x,ly),float2(0.,th*.78),float2(bs*.95*sc,th+.35*sc),h);
  if(d<max(.07*sc*(1.-h*.6),.55*px)){G.M=R_BARK;G.SH=.33+.12*bs*side;return true;}
  return false;
@@ -340,7 +340,7 @@ bool cypress(inout Ctx G,float lx,float ly,float sc,uint s,float side,float px){
   if(abs(mx)<span&&ly<ya&&ly>ya-L){hitM=lodm>.5?(cf>.2&&cf<.75&&rk(ms,1)<.82):dth(G,.55,float2(1.,0.));dep=(ya-ly)/L;}
   if(!hitM&&lx*bs>0.&&abs(lx)<abs(bx1)&&ly<by&&ly>by-L*.7){hitM=lodm>.5?(cf>.2&&cf<.75&&rk(ms,2)<.7):dth(G,.5,float2(1.,0.));dep=(by-ly)/(L*.7);}
   if(hitM){G.M=R_MOSS;G.SH=.66-.36*dep+.16*(rk(ms,3)-.5);return true;}
-  float h;float dB=sdSeg(p,float2(0.,by-.2*sc),float2(bx1,by+.15*sc),h);
+  float h=0.;float dB=sdSeg(p,float2(0.,by-.2*sc),float2(bx1,by+.15*sc),h);
   if(dB<max(.05*sc*(1.-h*.6),.5*px)){G.M=R_BARK;G.SH=.4+.1*bs*side;return true;}
  }
  float w0=(.15+.05*rk(s,5))*sc;
@@ -362,7 +362,7 @@ bool liveOak(inout Ctx G,float lx,float ly,float sc,uint s,float side,float px){
  float2 cc=float2((rk(s,8)-.5)*.4*sc,th+cR*.42);
  // (crown: treeHead + trees)
  for(int i=0;i<3*int(ONE);i++){float a=(float(i)-1.)*1.05+(rk(s,60+i)-.5)*.4;
-  float2 e=float2(sin(a)*1.15*sc,th+(.3+.25*cos(a))*sc);float h;
+  float2 e=float2(sin(a)*1.15*sc,th+(.3+.25*cos(a))*sc);float h=0.;
   float d=sdSeg(float2(x,ly),float2(0.,th*.7),e,h);
   if(d<max(lerp(.13,.05,h)*sc,.55*px)){G.M=R_BARK;G.SH=.28+.15*sign(e.x)*side+.1*rk(s,63+i)+.12*(1.-h);return true;}}
  float w=max(tw*(1.+.6*exp(-ly*3./sc)),.6*px);
@@ -385,7 +385,7 @@ bool redwoods(inout Ctx G,float wx,float wy,float zw,int zi,float px,float cmx){
   float W=.7+1.1*rk(s,3);
   float cx=(float(ci)+.5+(rk(s,0)-.5)*.5)*TC;
   if(abs(cx-pc)<W*1.5+1.)continue;
-  float lx=wx-cx;float wa;float gy=terr(G,cx,zw,wa);float ly=wy-gy;
+  float lx=wx-cx;float wa=0.;float gy=terr(G,cx,zw,wa);float ly=wy-gy;
   if(ly<-.1)continue;
   float w=max(W*(1.+.55*exp(-ly*.9))*(1.-min(ly,40.)*.006),.6*px);
   float side=sign(pc-cx);
@@ -416,7 +416,7 @@ bool sunflowers(inout Ctx G,float wx,float wy,float zw,int zi,int lv,float px,fl
   if(rk(s,0)>dn*.92)continue;
   float fx=rx+(rk(s,1)-.5)*.18;float lx=xr-fx;
   if(abs(lx)>.45)continue;
-  float wq;float y=wy-terr(G,pc+fx,zw,wq);
+  float wq=0.;float y=wy-terr(G,pc+fx,zw,wq);
   float H=1.45+1.1*rk(s,2);
   if(y<-.05||y>H+.4)continue;
   float sway=sin(T*.9+zw*.3+fx)*.04;
@@ -507,7 +507,7 @@ bool trees(inout Ctx G,float wx,float wy,float zw,int zi,float px,float cmx){
   if(abs(cx-pc)<ph)continue;
   if(rk(s,1)>min(tot*cmx,.97))continue;
   float r=rk(s,2)*tot;float a2=tw4.x+tw4.y+tw4.z,a3=a2+tw4.w;int sp=r<tw4.x?0:r<tw4.x+tw4.y?1:r<a2?2:r<a3?3:r<a3+t7x?4:5;
-  float wa;float gy=terr(G,cx,zw,wa);
+  float wa=0.;float gy=terr(G,cx,zw,wa);
   if(wa>.5&&sp!=3)continue;
   float ly=wy-gy;if(ly<-.1||ly>8.)continue;
   float sc=.75+.55*rk(s,3);
@@ -665,7 +665,7 @@ bool under(inout Ctx G,float wx,float wy,float zw,int zi,float px,float cmx){
   if(abs(cx-pc)<ph)continue;
   if(rk(s,1)>min(tot*(.55+.5*cmx),.95))continue;
   float r=rk(s,2)*tot;int sp=r<a0?0:r<a1?1:r<a2?2:r<a3?3:r<a4?4:r<a5?5:6;
-  float wa;float gy=terr(G,cx,zw,wa);if(wa>.5)continue;
+  float wa=0.;float gy=terr(G,cx,zw,wa);if(wa>.5)continue;
   float ly=wy-gy;if(ly<-.05||ly>(sp==4?2.8:sp==5?2.4:1.3))continue;
   float sc=.7+.6*rk(s,3);float side=sign(pc-cx);
   if(sp==0){if(fern(G,lx,ly,sc,s,side,px))return true;}
@@ -713,7 +713,7 @@ bool flowerHead(inout Ctx G,int sp,float2 hp,float px,uint s,float sc){
   if(r<px*1.3){if(length(hp)<max(r*1.8,.6*px)){G.M=R_CONE;G.SH=.6;return true;}return false;}
   if(length((hp-float2(0.,r*.3))*float2(1.,1.15))<r){G.M=R_GOLD;G.SH=.25+.35*(hp.y/r+.5);return true;}
   for(int i=0;i<6*int(ONE);i++){float a=-.3-2.54*(float(i)+.5)/6.;float2 dir=float2(cos(a),sin(a)*.8-.25);
-   float h;float d=sdSeg(hp,float2(0.,0.),dir*.085*big,h);
+   float h=0.;float d=sdSeg(hp,float2(0.,0.),dir*.085*big,h);
    if(d<.014*big*(1.-h*.3)){G.M=R_CONE;G.SH=.62-.3*h+.1*sign(dir.x)*.5;return true;}}
   return false;}
  if(sp==3){
@@ -747,7 +747,7 @@ bool flowers(inout Ctx G,float wx,float wy,float ly,float zw,int zi,int lv,float
   if(abs(fx-pc)<.35*G.Pm4.x||(G.Pm9.x>.5&&fx-pc>-.9))continue;
   ly=wy-(G.GY+G.GS*(fx-wx));if(ly<-.02||ly>.6)continue;
   float wp=G.Pm2.z,wb=G.Pm2.w,ww=G.Pm3.x;
-  float r=rk(s,2)*(wp+wb+ww);int sp;
+  float r=rk(s,2)*(wp+wb+ww);int sp=0;
   if(r<wp)sp=0;else if(r<wp+wb)sp=1;else{float4 m=G.Pm6;float r2=rk(s,3)*(m.x+m.y+m.z+m.w+1e-4);sp=r2<m.x?2:r2<m.x+m.y?3:r2<m.x+m.y+m.z?4:5;}
   float hf=(.16+.22*rk(s,4))*((sp==1||sp==4)?1.25:1.)*fade;
   float sway=sin(T*1.3+fx*2.1+zw*.7)*.035;
@@ -816,7 +816,7 @@ bool objects(inout Ctx G,float wx,float wy,float ly,float zw,int zi,int lv,float
  return false;
 }
 void groundHit(inout Ctx G,float a,float b){
- float wat;
+ float wat=0.;
  for(int i=0;i<5*int(ONE);i++){float m=.5*(a+b);float3 p=G.RO+G.RD*m;float g=terr(G,p.x,p.z,wat);if(p.y<g)b=m;else a=m;}
  G.HT=b;G.HP=G.RO+G.RD*b;terr(G,G.HP.x,G.HP.z,wat);G.KIND=wat>.5?3:2;
 }
@@ -831,7 +831,7 @@ void march(inout Ctx G){
   float t=dz/G.RD.z;
   float wx=G.RO.x+G.RD.x*t,wy=G.RO.y+G.RD.y*t;
   params(G,zw);
-  float wat;float gy=terr(G,wx,zw,wat);G.GS=G.TS;
+  float wat=0.;float gy=terr(G,wx,zw,wat);G.GS=G.TS;
   if(wy<gy){groundHit(G,tp,t);return;}
   float ly=wy-gy;
   if(G.RD.y>0.&&ly>11.+40.*G.Pm7.z)break;
@@ -943,14 +943,14 @@ bool backdrop(inout Ctx G,float3 rd,out float3 col){
  // far band: style 0 = jagged mountains, 1 = rolling, 2 = mesa/cliff steps, 3 = flat line
  float ur=ax*.95+G.RO.x*.003+11.;
  float er=ey+G.RO.y*.0012;
- float rr;
+ float rr=0.;
  if(rs<.5)rr=ridged(ur*2.6)*.6+ridged(ur*6.1+3.)*.28+n1(ur*15.)*.12;
  else if(rs<1.5)rr=n1(ur*1.7)*.7+n1(ur*4.3)*.3;
  else if(rs<2.5){float m=n1(ur*2.2);rr=floor(m*3.5)/3.5*.8+n1(ur*12.)*.06+.15;}
  else rr=.05+n1(ur*9.)*.03;
  float ry=-.01+bk.x*rr;
  if(er<ry){
-  float e2=ur+.004;float r2;
+  float e2=ur+.004;float r2=0.;
   if(rs<.5)r2=ridged(e2*2.6)*.6+ridged(e2*6.1+3.)*.28+n1(e2*15.)*.12;
   else if(rs<1.5)r2=n1(e2*1.7)*.7+n1(e2*4.3)*.3;
   else{float m=n1(e2*2.2);r2=floor(m*3.5)/3.5*.8+n1(e2*12.)*.06+.15;}
@@ -1012,15 +1012,15 @@ float3 shadeGround(inout Ctx G,float3 p,float t){
    else{float k2=n2(g*.9+3.);r=k2<.3?R_CONE:k2<.55?R_DAISY:R_FIRE;v=.6;}
   }
  }
- float w1,w2;float tg1=terr(G,p.x+.25,p.z,w1),tg2=terr(G,p.x-.25,p.z,w2); // the reference calls each twice
+ float w1=0.,w2=0.;float tg1=terr(G,p.x+.25,p.z,w1),tg2=terr(G,p.x-.25,p.z,w2); // the reference calls each twice
  float sl=abs(tg1-tg2)/.5;
  if(sl>1.45){float side=sign(pc-p.x)*sign(tg1-tg2);
   float strata=frac(p.y*2.6+.35*n2(float2(p.z*.4,p.y)));
   r=G.Pm10.y>.5?R_LIME:R_ROCK;v=.36+.2*side*-1.+.18*(n2(float2(p.z*1.5,p.y*5.))-.5)+(strata<.18?-.2:strata>.85?.12:0.);
-  if(G.Pm9.y>0.){float fs;float zf=fallsZ(p.z,fs);float dzf=abs(p.z-zf);
+  if(G.Pm9.y>0.){float fs=0.;float zf=fallsZ(p.z,fs);float dzf=abs(p.z-zf);
    if(dzf<1.9&&(p.x-pc)*fs>0.){float cl=floor(p.z*10.);float sp=frac(p.y*1.2+T*1.7+hh(int(cl),5)*3.);
     if(dzf<1.5||dth(G,.5,float2(0.,1.)))return ramp(G,R_WATER,.62+(sp>.5?.32:0.)+.08*hh(int(cl),9));}}
-  int vr;float vv;
+  int vr=0;float vv=0.;
   if(G.Pm5.w>.3||G.Pm10.y>.5){if(wallVeg(G,p.z,p.y,px,vr,vv)){r=vr;v=vv;}}}
  if(G.Pm9.x>0.){float wl=Gz(p.z)*G.Pm3.w-.08;if(p.y-wl<.14){v-=.2;if(p.y-wl<.04&&dth(G,.5,float2(1.,0.)))v=.75;}}
  if(XTRA.z>.5&&lodF(6.,px)>.2){uint gs=hs2(int(floor(g.x*6.)),int(floor(g.y*6.))+55);if(rk(gs,0)<.02&&length(frac(g*6.)-.5)<.12)return pal(R_GLOW,4);}
@@ -1034,7 +1034,7 @@ bool reflMarch(inout Ctx G,float3 ro,float3 rd,out float3 col){
  for(int k=0;k<10*int(ONE);k++){
   float zw=float(zi)*S0;float t=(zw-ro.z)/rd.z;float3 p=ro+rd*t;
   params(G,zw);
-  float wat;float gy=terr(G,p.x,zw,wat);
+  float wat=0.;float gy=terr(G,p.x,zw,wat);
   if(p.y<gy){col=ramp(G,R_GA,.3);return true;}
   if(p.y-gy>9.)break;
   if(trees(G,p.x,p.y,zw,zi,(t+G.HT)/G.F,comp(G,zw).x)){col=ramp(G,G.M,G.SH);return true;}
@@ -1065,7 +1065,7 @@ float3 waterB(inout Ctx G,float3 p,float t,float3 rc,bool ice,float still){
  if(G.Pm9.z>0.){v=lerp(v,.42+.3*(n2(p.xz*float2(1.2,2.5))-.5),.35);
   float u=p.z/7.,f=frac(u),c=md(floor(u),6.);
   if(c<4.5&&(f>.87||f<.05)){float fo=n2(float2(p.x*5.,p.z*8.-T*3.));if(fo>.3)return ramp(G,R_WATER,.82+.2*fo);}}
- if(G.Pm9.y>0.){float fs;float zf=fallsZ(p.z,fs);if(abs(p.z-zf)<3.&&(p.x-pc)*fs>0.){float fo=n2(float2(p.x*4.+T,p.z*4.-T*1.5));if(fo>.45-.3*(1.-abs(p.z-zf)/3.))return ramp(G,R_WATER,.85+.15*fo);}}
+ if(G.Pm9.y>0.){float fs=0.;float zf=fallsZ(p.z,fs);if(abs(p.z-zf)<3.&&(p.x-pc)*fs>0.){float fo=n2(float2(p.x*4.+T,p.z*4.-T*1.5));if(fo>.45-.3*(1.-abs(p.z-zf)/3.))return ramp(G,R_WATER,.85+.15*fo);}}
  if(G.Pm9.x>.5){float ds=p.x-pc;float sx=2.6+1.2*n1(p.z*.031);
   float ph=frac((ds-sx)*1.1+T*.5+.3*n1(p.z*.2));
   if(ds<sx+10.&&ph<.06+.05*lod)v=.97;
@@ -1158,7 +1158,7 @@ float4 PSDraw(VertData v_in) : TARGET
  if(G.KIND==1)col=ramp(G,G.M,G.SH);
  else if(G.KIND==2)col=shadeGround(G,G.HP,G.HT);
  else if(G.KIND==3){if(!waterA(G,G.HP,G.HT,srd,rc,ice,still))needSky=true;}
- if(needSky){float3 sc;if(!backdrop(G,srd,sc))sc=skyCol(G,srd);
+ if(needSky){float3 sc=float3(0.,0.,0.);if(!backdrop(G,srd,sc))sc=skyCol(G,srd);
   if(G.KIND==0)col=sc;else rc=sc;}
  if(G.KIND==3)col=waterB(G,G.HP,G.HT,rc,ice,still);
  float ax=atan2(G.RD.x,G.RD.z),ey=G.RD.y/length(G.RD.xz);
