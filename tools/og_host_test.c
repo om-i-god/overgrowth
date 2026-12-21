@@ -607,7 +607,26 @@ out:;
  * defaults day / summer / clear). Per value: the largest of the three places' diffs against their default frame
  * is > AXES_MAX_DIFF (the value shows), every place's diff is > AXES_MIN_DIFF (it changes something
  * everywhere: petals and spring on dunes are faithfully subtle in the reference, ~0.00004 and ~0.0036), and
- * every frame stays in the luma bounds. */
+ * every frame stays in the luma bounds. Petals (a few one- and two-pixel particles) is judged on the particle set
+ * instead: NP > 0 and a set different from clear's on all three places (pixel diffs still printed). */
+/* the particle set the source uploads for a view (og_pixel_compute on og_view's state at 480x270): count, pt, pf */
+static int view_particles(int place, int weather, double t, float pt[OG_NPART][4], float pf[OG_NPART][4])
+{
+	static og_pixel_frame fr;
+	og_wstate w;
+	og_world_init(&w, 1);
+	w.place = w.placeB = place;
+	w.time = 1.0f;
+	w.season = 1;
+	w.weather = weather;
+	w.T = t;
+	w.camZ = 300.0 + t * OG_BASE;
+	og_pixel_compute(&w, 480, 270, &fr);
+	memcpy(pt, fr.pt, sizeof(fr.pt));
+	memcpy(pf, fr.pf, sizeof(fr.pf));
+	return fr.np;
+}
+
 #define AXES_MAX_DIFF 0.02
 #define AXES_MIN_DIFF 0.001
 static void case_axes(void)
@@ -656,6 +675,24 @@ static void case_axes(void)
 				frame_free(&f);
 			}
 			int ok = dmax > AXES_MAX_DIFF && dmin > AXES_MIN_DIFF && luma_bad < 0;
+			if (ax == 2 && v == 4) { /* petals: the particle set */
+				int pok = 1;
+				printf("  petals particle sets (clear -> petals):");
+				for (int k = 0; k < 3; k++) {
+					static float a_pt[OG_NPART][4], a_pf[OG_NPART][4], b_pt[OG_NPART][4], b_pf[OG_NPART][4];
+					int na = view_particles(PL[k], 0, 10.0, a_pt, a_pf);
+					int nb = view_particles(PL[k], 4, 10.0, b_pt, b_pf);
+					int differ = na != nb || memcmp(a_pt, b_pt, sizeof(float) * 4 * (size_t)na) ||
+						     memcmp(a_pf, b_pf, sizeof(float) * 4 * (size_t)na);
+					int n3 = 0;
+					for (int q = 0; q < nb; q++)
+						n3 += (int)(b_pt[q][3] + 0.5f) == 3;
+					printf(" %s NP %d -> %d (%d petals)%s", place_id(PL[k]), na, nb, n3, differ ? "" : " SAME");
+					pok &= nb > 0 && differ;
+				}
+				printf("\n");
+				ok = pok && luma_bad < 0;
+			}
 			printf("  %-7s %-8s  %-22s %-22s %-22s  %.4f%s\n", ax == 0 ? "time" : ax == 1 ? "season" : "weather", nm,
 			       cells[0], cells[1], cells[2], dmax, ok ? "" : "  <- out of bounds");
 			if (!ok && !bad++)
