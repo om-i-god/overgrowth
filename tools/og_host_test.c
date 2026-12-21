@@ -45,6 +45,7 @@ static char data_dir[1024]; /* the plugin's data dir (effects/ lives here) */
 static int compile_failed;
 static char last_fail[4096];
 static int fails;
+static double first_load_ms; /* the slowest "[overgrowth] compiled pixel.effect in <ms> ms" so far (any source) */
 
 static void log_handler(int lvl, const char *fmt, va_list args, void *p)
 {
@@ -54,6 +55,11 @@ static void log_handler(int lvl, const char *fmt, va_list args, void *p)
 	if (strstr(buf, "[overgrowth] compile failed")) {
 		compile_failed = 1;
 		snprintf(last_fail, sizeof(last_fail), "%s", buf);
+	}
+	const char *cm = strstr(buf, "[overgrowth] compiled pixel.effect in ");
+	if (cm) {
+		double ms = atof(cm + strlen("[overgrowth] compiled pixel.effect in "));
+		first_load_ms = ms > first_load_ms ? ms : first_load_ms;
 	}
 	/* effect compile times ("[overgrowth] compiled") and the adapter: the first-load stall on each backend */
 	if (lvl <= LOG_WARNING || getenv("OG_VERBOSE") || strstr(buf, "[overgrowth] compiled ") ||
@@ -1207,10 +1213,12 @@ static void case_compile(void)
 		printf("[overgrowth] compile failed: pixel.effect: %s\n", err && *err ? err : "(no message)");
 	} else {
 		printf("[overgrowth] compiled pixel.effect in %.0f ms\n", create_ms);
-		printf("  first-load compile %.1f s (limit %.0f s, one-time)\n", create_ms / 1000.0, COMPILE_BUDGET_MS / 1000.0);
-		if (create_ms > COMPILE_BUDGET_MS)
-			snprintf(why, sizeof(why), "first-load compile %.1f s > %.0f s", create_ms / 1000.0,
-				 COMPILE_BUDGET_MS / 1000.0);
+		/* an earlier case's source may have compiled it first (D3D11 then caches it): the slowest compile logged */
+		double fl = create_ms > first_load_ms ? create_ms : first_load_ms;
+		printf("  first-load compile %.1f s, the slowest this run (limit %.0f s, one-time)\n", fl / 1000.0,
+		       COMPILE_BUDGET_MS / 1000.0);
+		if (fl > COMPILE_BUDGET_MS)
+			snprintf(why, sizeof(why), "first-load compile %.1f s > %.0f s", fl / 1000.0, COMPILE_BUDGET_MS / 1000.0);
 		if (!og_pixel_textures(&fx))
 			snprintf(why, sizeof(why), "could not create the data textures");
 		gs_texrender_t *td = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
