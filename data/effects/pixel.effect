@@ -24,6 +24,11 @@
 //    order of tests is unchanged), while oak() keeps its own call (sharing it triggered fxc's X8000
 //    validation error); main() runs backdrop()/skyCol() once for both the sky and the water reflection;
 //    shadeGround() computes its two slope terr() samples once.
+//  - Speed (same picture, checked by tools/parity.sh): params() reloads Pm from parTex only when Wb changes
+//    (outside a band Wb is 0 or 1 at every z, so one load per pixel instead of one per march step);
+//    particles() rejects on row 0 of ptTex before it loads row 1; on OpenGL (libobs defines _OPENGL) march()
+//    and reflMarch() keep the reference's two separate loops (the shared loop is the D3D11 compile-time
+//    measure and costs ~1 ms a frame on the GPU).
 //  - Q comes from uv (OBS uv has y = 0 at the top; Q.y counts up from the bottom as gl_FragCoord does).
 
 uniform float4x4 ViewProj;
@@ -165,7 +170,9 @@ float sdSeg(float2 p,float2 a,float2 b,out float h){float2 pa=p-a,ba=b-a;h=clamp
 float pathX(float z){return 2.2*sin(z*.021)+1.1*sin(z*.047+1.3)+.5*sin(z*.093+2.1);}
 float Gz(float z){return 1.3*sin(z*.017+.5)+.6*sin(z*.041+2.)+.25*sin(z*.11+1.);}
 float wz(float z){return smoothstep(BAND.x,BAND.y,z);}
-void params(inout Ctx G,float z){G.Wb=wz(z);
+void params(inout Ctx G,float z){float w=wz(z);
+ if(w==G.Wb)return; // perf: the same Wb gives the same Pm (outside the band Wb is 0 or 1 at every z); G.Wb starts at -1
+ G.Wb=w;
  G.Pm0=lerp(PAt(0),PBt(0),G.Wb);G.Pm1=lerp(PAt(1),PBt(1),G.Wb);G.Pm2=lerp(PAt(2),PBt(2),G.Wb);
  G.Pm3=lerp(PAt(3),PBt(3),G.Wb);G.Pm4=lerp(PAt(4),PBt(4),G.Wb);G.Pm5=lerp(PAt(5),PBt(5),G.Wb);
  G.Pm6=lerp(PAt(6),PBt(6),G.Wb);G.Pm7=lerp(PAt(7),PBt(7),G.Wb);G.Pm8=lerp(PAt(8),PBt(8),G.Wb);
@@ -829,6 +836,57 @@ struct Wt {
 	int ice;
 	float still;
 };
+#ifdef _OPENGL
+// OpenGL (libobs defines _OPENGL): the reference's two loops, march() and reflMarch(), as separate loops (GLSL
+// compiles trees() twice in well under a second; the shared loop costs ~1 ms a frame on the GPU). The
+// D3D11 path below shares one loop because fxc's first-load compile time grows with each trees() copy. Same
+// steps, same order, same picture.
+void reflMarch(inout Ctx G,inout Wt W){
+ // shadeWater's start
+ float3 p=G.HP;
+ params(G,p.z);
+ W.ice=G.Pm4.w>.5?1:0;
+ W.rd=G.RD;W.rd.y=-W.rd.y;
+ W.still=G.Pm10.w;
+ if(W.ice==0)W.rd.x+=(n2(float2(p.z*2.3+T*.6,G.Q.y*.37))-.5)*.05*W.rd.z*(1.-.85*W.still);
+ float3 ro=float3(p.x,p.y+.001,p.z);
+ // reflMarch
+ int zi=(int(floor(ro.z/S0))/4+1)*4;
+ for(int k=0;k<10;k++){
+  float zw=float(zi)*S0;float t=(zw-ro.z)/W.rd.z;float3 q=ro+W.rd*t;
+  params(G,zw);
+  float wat=0.;float gy=terr(G,q.x,zw,wat);
+  if(q.y<gy){W.rc=ramp(G,R_GA,.3);W.hit=1;return;}
+  if(q.y-gy>9.)return;
+  if(trees(G,q.x,q.y,zw,zi,(t+G.HT)/G.F,comp(G,zw).x)){W.rc=ramp(G,G.M,G.SH);W.hit=1;return;}
+  zi+=4;
+ }
+}
+void march(inout Ctx G,inout Wt W){
+ int zi=int(floor(G.RO.z/S0))+1;
+ int st=1;float tp=.02;
+ for(int k=0;k<68;k++){
+  float zw=float(zi)*S0;float dz=zw-G.RO.z;
+  if(st==1&&dz>D1){st=2;zi=(zi+1)/2*2;continue;}
+  if(st==2&&dz>D2){st=4;zi=(zi+3)/4*4;continue;}
+  if(dz>DMAX)break;
+  float t=dz/G.RD.z;
+  float wx=G.RO.x+G.RD.x*t,wy=G.RO.y+G.RD.y*t;
+  params(G,zw);
+  float wat=0.;float gy=terr(G,wx,zw,wat);G.GS=G.TS;
+  if(wy<gy){groundHit(G,tp,t);if(G.KIND==3)reflMarch(G,W);return;}
+  float ly=wy-gy;
+  if(G.RD.y>0.&&ly>11.+40.*G.Pm7.z)break;
+  float px=t/G.F;
+  int lv=(zi%4==0)?2:(zi%2==0)?1:0;
+  float4 cm=comp(G,zw);
+  int o=objectsPre(G,wx,wy,ly,zw,zi,lv,px,dz,cm,wat);
+  if(o==2){if(trees(G,wx,wy,zw,zi,px,cm.x))o=1;else if(redwoods(G,wx,wy,zw,zi,px,cm.x))o=1;}
+  if(o==1){G.HT=t;G.KIND=1;G.HP=float3(wx,wy,zw);return;}
+  tp=t;zi+=st;
+ }
+}
+#else
 // march() and reflMarch() in one loop, so trees() is emitted once: pass 0 is the reference's march() (68
 // steps); when it ends on water, the start of shadeWater (params, reflected ray) runs and pass 1 is its
 // reflMarch() (10 steps) from the hit point. Each pass counts its own steps exactly as its loop did.
@@ -896,6 +954,7 @@ void march(inout Ctx G,inout Wt W){
   if(ph==0){tp=t;zi+=st;}else zi+=4;
  }
 }
+#endif
 
 // ---------- sky + backdrop ----------
 float3 skyCol(inout Ctx G,float3 rd){
@@ -1115,11 +1174,17 @@ float3 waterB(inout Ctx G,float3 p,float t,float3 rc,bool ice,float still){
 
 // ---------- overlays ----------
 void particles(inout Ctx G,inout float3 col){
+ float pr=7.*max(1.,floor(R.y/270.+.5))+1.;
  for(int i=0;i<40;i++){if(i>=NP)break;
-  float4 a=ptTex.Load(int3(i,0,0));float4 b=ptTex.Load(int3(i,1,0));
-  float2 d=(G.Q-floor(a.xy))/b.w;
-  if(abs(d.x)>3.5||abs(d.y)>3.5)continue;
+  float4 a=ptTex.Load(int3(i,0,0));
+  // perf: reject on row 0 alone before loading row 1. Scale b.w is at most 2 x max(1, round(h / 270)) (see
+  // og_particles), so this test only drops particles the reference's own test below drops too.
+  float2 d0=G.Q-floor(a.xy);
+  if(abs(d0.x)>pr||abs(d0.y)>pr)continue;
   if(a.z>G.HT)continue;
+  float4 b=ptTex.Load(int3(i,1,0));
+  float2 d=d0/b.w;
+  if(abs(d.x)>3.5||abs(d.y)>3.5)continue;
   int ty=int(a.w+.5),fr=int(b.x+.5);
   int ix=int(floor(d.x)),iy=int(floor(d.y));
   if(ty==0){
@@ -1182,7 +1247,7 @@ float4 PSDraw(VertData v_in) : TARGET
  G.HP=float3(0.,0.,0.);
  G.Pm0=float4(0.,0.,0.,0.);G.Pm1=G.Pm0;G.Pm2=G.Pm0;G.Pm3=G.Pm0;G.Pm4=G.Pm0;G.Pm5=G.Pm0;
  G.Pm6=G.Pm0;G.Pm7=G.Pm0;G.Pm8=G.Pm0;G.Pm9=G.Pm0;G.Pm10=G.Pm0;
- G.Wb=0.;G.GY=0.;G.GS=0.;G.TS=0.;
+ G.Wb=-1.;G.GY=0.;G.GS=0.;G.TS=0.; // Wb -1: params() loads Pm on its first call
  Wt W;W.rd=float3(0.,0.,0.);W.rc=W.rd;W.hit=0;W.ice=0;W.still=0.;
  march(G,W);
  float3 col=float3(0.,0.,0.);

@@ -7,8 +7,8 @@
  * Prints `PASS <case>` or `FAIL <case>: why` per case and exits non-zero on any FAIL. Every source runs
  * with OG_FIXED_DT=0.0166667 (one fixed step per OBS tick; `drift` uses 0.1) and OG_SEED=1 (a reproducible
  * Journey). The harness waits for each OBS tick before it draws, so consecutive frames are consecutive steps.
- * OG_NO_BUDGET=1 skips `budget` (informational: it prints WARN, never FAIL). `compile`, `parity` and `sweep`
- * run only when named. Snaps (.ppm) go to <out_dir> (tools/contact.sh tiles the places). */
+ * OG_NO_BUDGET=1 skips `budget` (informational: it prints WARN, never FAIL). `compile`, `parity`, `looks`, `sweep`
+ * and `steady` run only when named. Snaps (.ppm) go to <out_dir> (tools/contact.sh tiles the places). */
 #include <obs.h>
 #include <obs-module.h>
 #include <graphics/graphics.h>
@@ -1463,10 +1463,23 @@ out:
 
 /* budget (WARN, never FAIL; OG_NO_BUDGET=1 skips it). Per place, at Pixel 480 (480x270) and 640 (640x360):
  *   draw: the Draw technique alone (the direct effect path of `compile`, the place's state at t = 10),
- *     60 frames back to back, wall time per frame with the last read back: the GPU cost; the 8 ms target is
- *     on 480x270;
+ *     the best of 8 batches of 60 frames back to back, wall time per frame with each batch's last read
+ *     back: the GPU cost; the 8 ms target is on 480x270;
  *   source: median of frames 31-150 of a source at that Pixel, 720p output, draw + upscale + 720p readback
- *     (CPU frame build included): informational. */
+ *     (CPU frame build included): informational. OG_BUDGET_DRAW_ONLY=1 skips it (prints 0). */
+/* OG_BUDGET_PLACES=<id,id,...> times only those places (all when unset) */
+static int budget_place(int p)
+{
+	const char *l = getenv("OG_BUDGET_PLACES");
+	if (!l || !*l)
+		return 1;
+	size_t n = strlen(place_id(p));
+	for (const char *q = strstr(l, place_id(p)); q; q = strstr(q + 1, place_id(p)))
+		if ((q == l || q[-1] == ',') && (q[n] == 0 || q[n] == ','))
+			return 1;
+	return 0;
+}
+
 static double budget_draw(pixel_fx *fx, gs_texrender_t *td, int place, int w, int h)
 {
 	og_wstate s;
@@ -1475,12 +1488,17 @@ static double budget_draw(pixel_fx *fx, gs_texrender_t *td, int place, int w, in
 	frame f = {0};
 	pixel_pass(fx->e, "Draw", td, w, h, &f); /* warm */
 	frame_free(&f);
+	/* the best of 8 batches of 60: the GPU clock and other GPU work vary from run to run */
 	const int N = 60;
-	uint64_t t0 = os_gettime_ns();
-	for (int i = 0; i < N; i++)
-		pixel_pass(fx->e, "Draw", td, w, h, i == N - 1 ? &f : NULL);
-	double ms = (os_gettime_ns() - t0) / 1e6 / N;
-	frame_free(&f);
+	double ms = 1e9;
+	for (int b = 0; b < 8; b++) {
+		uint64_t t0 = os_gettime_ns();
+		for (int i = 0; i < N; i++)
+			pixel_pass(fx->e, "Draw", td, w, h, i == N - 1 ? &f : NULL);
+		double m = (os_gettime_ns() - t0) / 1e6 / N;
+		ms = m < ms ? m : ms;
+		frame_free(&f);
+	}
 	return ms;
 }
 
@@ -1526,6 +1544,8 @@ static void case_budget(void)
 		enum gs_cull_mode cull = gs_get_cull_mode();
 		gs_set_cull_mode(GS_NEITHER);
 		for (int p = 0; p < OG_NPLACES; p++) {
+			if (!budget_place(p))
+				continue;
 			draw[p][0] = budget_draw(&fx, td, p, 480, 270);
 			draw[p][1] = budget_draw(&fx, td, p, 640, 360);
 		}
@@ -1547,8 +1567,11 @@ static void case_budget(void)
 	printf("  ms per frame. draw = Draw alone (GPU, back to back); source = draw + upscale + 720p readback, median\n");
 	printf("  place          draw 480  draw 640  source 480  source 640   (target %.0f ms on draw 480)\n",
 	       DRAW_BUDGET_MS);
+	int draw_only = getenv("OG_BUDGET_DRAW_ONLY") && strcmp(getenv("OG_BUDGET_DRAW_ONLY"), "0");
 	for (int p = 0; p < OG_NPLACES; p++) {
-		double s4 = budget_source(p, "480"), s6 = budget_source(p, "640");
+		if (!budget_place(p))
+			continue;
+		double s4 = draw_only ? 0 : budget_source(p, "480"), s6 = draw_only ? 0 : budget_source(p, "640");
 		int o = draw[p][0] > DRAW_BUDGET_MS;
 		printf("  %-13s %8.2f%s %8.2f  %10.2f  %10.2f\n", place_id(p), draw[p][0], o ? "*" : " ", draw[p][1], s4,
 		       s6);
@@ -1722,21 +1745,13 @@ static void case_steady(void)
 	free(d);
 }
 
-/* parity (only when named; tools/parity.sh runs it): the source itself, through og_view, at each state of
- * OG_PARITY_STATES ("place,time,season,weather,t[;...]" or "@file", one per line), frozen, Pixel 480, 720p.
- * The Upscale is nearest-texel (checked by `compile`), so the 480x270 Draw is read back from the 1280x720
- * output at each texel's centre: parity_<i>.ppm, to diff against tools/parity.mjs's ref_<i>.png. */
-static void case_parity(void)
+/* a state list from env var <name>: "place,time,season,weather,t[;...]" or "@file" (one state per line) */
+static const char *state_list(const char *name)
 {
-	const char *c = "parity";
-	enum { W = 480, H = 270 };
 	static char sbuf[16384];
-	const char *list = getenv("OG_PARITY_STATES");
-	if (!list || !*list) {
-		printf("FAIL %s: set OG_PARITY_STATES\n", c);
-		fails++;
-		return;
-	}
+	const char *list = getenv(name);
+	if (!list || !*list)
+		return NULL;
 	if (list[0] == '@') {
 		FILE *sf = fopen(list + 1, "rb");
 		size_t n = sf ? fread(sbuf, 1, sizeof(sbuf) - 1, sf) : 0;
@@ -1747,6 +1762,67 @@ static void case_parity(void)
 			if (*q == '\n' || *q == '\r')
 				*q = ';';
 		list = sbuf;
+	}
+	return list;
+}
+
+/* looks (only when named): the source at 1080p output, Pixel 480, frozen at each state of OG_LOOK_STATES (the
+ * parity format): look_<i>.ppm at 1920x1080, the size the look is judged at. */
+static void case_looks(void)
+{
+	const char *c = "looks";
+	const char *list = state_list("OG_LOOK_STATES");
+	if (!list) {
+		printf("FAIL %s: set OG_LOOK_STATES\n", c);
+		fails++;
+		return;
+	}
+	obs_data_t *x = obs_data_create();
+	obs_data_set_string(x, "resolution", "1080p");
+	obs_source_t *s = make_source("og_looks", "old_growth", x);
+	obs_data_release(x);
+	frame f = run_frames(s, 2);
+	frame_free(&f);
+	compile_failed = 0;
+	int i = 0;
+	while (list && *list) {
+		while (*list == ';')
+			list++;
+		if (!*list)
+			break;
+		float a[5] = {0, 1, 1, 0, 0};
+		sscanf(list, "%f,%f,%f,%f,%f", &a[0], &a[1], &a[2], &a[3], &a[4]);
+		f = view_frame(s, (int)a[0], a[1], (int)a[2], (int)a[3], a[4]);
+		if (!f.rgb || f.w != 1920 || f.h != 1080)
+			FAILF(c, "state %d not read back at 1920x1080 (%dx%d)", i, f.w, f.h);
+		char nm[64];
+		snprintf(nm, sizeof(nm), "look_%d", i);
+		write_ppm(&f, nm);
+		frame_free(&f);
+		i++;
+		list = strchr(list, ';');
+	}
+	if (compile_failed)
+		FAILF(c, "%s", last_fail);
+	printf("PASS %s (%d states)\n", c, i);
+out:
+	frame_free(&f);
+	obs_source_release(s);
+}
+
+/* parity (only when named; tools/parity.sh runs it): the source itself, through og_view, at each state of
+ * OG_PARITY_STATES ("place,time,season,weather,t[;...]" or "@file", one per line), frozen, Pixel 480, 720p.
+ * The Upscale is nearest-texel (checked by `compile`), so the 480x270 Draw is read back from the 1280x720
+ * output at each texel's centre: parity_<i>.ppm, to diff against tools/parity.mjs's ref_<i>.png. */
+static void case_parity(void)
+{
+	const char *c = "parity";
+	enum { W = 480, H = 270 };
+	const char *list = state_list("OG_PARITY_STATES");
+	if (!list) {
+		printf("FAIL %s: set OG_PARITY_STATES\n", c);
+		fails++;
+		return;
 	}
 	obs_source_t *s = make_source("og_parity", "old_growth", NULL);
 	frame f = run_frames(s, 2);
@@ -1983,11 +2059,12 @@ int main(int argc, char **argv)
 		     {"sweep", case_sweep},
 		     {"steady", case_steady},
 		     {"compile", case_compile},
-		     {"parity", case_parity}};
+		     {"parity", case_parity},
+		     {"looks", case_looks}};
 	int ran = 0;
 	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
 		if ((!strcmp(cases[i].name, "sweep") || !strcmp(cases[i].name, "steady") || !strcmp(cases[i].name, "compile") ||
-		     !strcmp(cases[i].name, "parity")) &&
+		     !strcmp(cases[i].name, "parity") || !strcmp(cases[i].name, "looks")) &&
 		    !(only && case_listed(only, cases[i].name)))
 			continue; /* diagnostic: only when named */
 		if (only && !case_listed(only, cases[i].name) &&

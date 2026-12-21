@@ -800,9 +800,30 @@ int og_particles(const og_wstate *st, const og_cam *cam, int w, int h, float F, 
 	}
 	/* falling leaves / petals */
 	int autumn = st->season == 2, spring = st->season == 0;
-	if (st->weather == 4 || autumn || spring) {
-		int n = st->weather == 4 ? 14 : 7;
-		for (int k = 0; k < n; k++) {
+	if (st->weather == 4) {
+		/* the Petals weather: the plugin's one deliberate change from the reference, where its 14 petals
+		 * (up to 16 u ahead, falling from 6.5 u up) touch ~0.01 % of the frame. Here up to 24 petals drift
+		 * within 11 u, fall through the height of the view, take the bright pinks of the blossom ramp
+		 * (poppy reds where poppies grow) and draw at 2x within 10 u: a 4x2 px petal at 480x270. The
+		 * leaves of spring and autumn without Petals are the reference's (below). */
+		for (int k = 0; k < 24; k++) {
+			double sp2 = 10, base = hsh(k, 4) * sp2;
+			double m = floor((cam->z + 1 - base) / sp2);
+			double z = base + (m + 1) * sp2;
+			double fall = .3 + .2 * hsh(k, 5);
+			double yy = fmod(T * fall + hsh(k, 6) * 5, 5);
+			double y = center_y(st, z, pa, pb) + 4.2 - yy;
+			double x = path_x(z) + (hsh(m, k + 80) - .5) * 4.5 + .6 * sin(T * .9 + k * 1.7) + .25 * sin(T * 2.3 + k);
+			double rm = 8, ri = 2 + floor(hsh(m, k) * 4);
+			if (!autumn) {
+				rm = p[2][2] > .5 ? 14 : 21;
+				ri = 3 + floor(hsh(m, k) * 2);
+			}
+			if (proj(&C, x, y, z, pr) && pr[2] < 14)
+				push(&C, pr[0], pr[1], pr[2], 3, fmod(floor(T * 3 + k), 3), rm, ri, pr[2] < 10 ? 2 * scl : scl);
+		}
+	} else if (autumn || spring) {
+		for (int k = 0; k < 7; k++) {
 			double sp2 = 16, base = hsh(k, 4) * sp2;
 			double m = floor((cam->z + 1 - base) / sp2);
 			double z = base + (m + 1) * sp2;
@@ -811,7 +832,7 @@ int og_particles(const og_wstate *st, const og_cam *cam, int w, int h, float F, 
 			double y = center_y(st, z, pa, pb) + 6.5 - yy;
 			double x = path_x(z) + (hsh(m, k + 80) - .5) * 5 + .35 * sin(T * 1.7 + k);
 			double rm = 8, ri = 2 + floor(hsh(m, k) * 4);
-			if (spring || (st->weather == 4 && !autumn)) {
+			if (spring) {
 				rm = p[2][2] > .5 ? 14 : 21;
 				ri = 3 + floor(hsh(m, k) * 3);
 			}

@@ -282,8 +282,22 @@ static void particles_check(int i, og_wstate *s, const og_cam *c, const jv *rp)
 	float hzp = (float)jnum(jget(rp, "HZp"));
 	int n = og_particles(s, c, w, h, F, hzp, pt, pf);
 	const jv *l = jget(rp, "list");
-	CHECK(n == l->n, "state %d %dx%d: %d particles, ref %d", i, w, h, n, l->n);
-	for (int k = 0; k < n && k < l->n; k++) {
+	int m = l->n; /* how many to compare */
+	if (s->weather == 4) {
+		/* the Petals weather is the plugin's one deliberate change from the reference (more, nearer, larger
+		 * petals; see og_particles): birds, butterflies and fireflies (pushed first) still match exactly;
+		 * the petals that follow are type 3, within the 40 cap, and at least as many as the reference's */
+		int pre = 0;
+		while (pre < l->n && jnum(jat(jat(l, pre), 3)) != 3)
+			pre++;
+		CHECK(n >= l->n && n <= OG_NPART, "state %d %dx%d (petals): %d particles, ref %d", i, w, h, n, l->n);
+		for (int k = pre; k < n; k++)
+			CHECK(pt[k][3] == 3 && pf[k][3] <= 2 * fmax(1, floor(h / 270.0 + .5)),
+			      "state %d petal %d type %g scale %g", i, k, pt[k][3], pf[k][3]);
+		m = pre;
+	} else
+		CHECK(n == l->n, "state %d %dx%d: %d particles, ref %d", i, w, h, n, l->n);
+	for (int k = 0; k < m && k < n; k++) {
 		const jv *q = jat(l, k);
 		CHECK(near(pt[k][0], jnum(jat(q, 0)), 0.05) && near(pt[k][1], jnum(jat(q, 1)), 0.05),
 		      "state %d particle %d at (%g,%g), ref (%g,%g)", i, k, pt[k][0], pt[k][1], jnum(jat(q, 0)), jnum(jat(q, 1)));
@@ -348,7 +362,9 @@ static void frame_matches(void)
 		      "state %d CAM", i);
 		float pt[OG_NPART][4], pf[OG_NPART][4];
 		int n = og_particles(&s, &c, 480, 270, 270 * 0.9f, fu.hz_px, pt, pf);
-		CHECK(n == (int)jnum(jget(u, "NP")), "state %d NP %d ref %g", i, n, jnum(jget(u, "NP")));
+		/* Petals (weather 4) adds petals on purpose: at least the reference's count (particles_match) */
+		CHECK(s.weather == 4 ? n >= (int)jnum(jget(u, "NP")) : n == (int)jnum(jget(u, "NP")), "state %d NP %d ref %g", i,
+		      n, jnum(jget(u, "NP")));
 	}
 }
 
