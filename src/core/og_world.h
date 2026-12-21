@@ -58,6 +58,8 @@ typedef struct og_wstate {
 	float rate;             /* flight rate this step, u/s (speed_eff) */
 	float lift;             /* kick light lift, ramp steps 0..1 (shader LIFT) */
 	float sway;             /* sway amplitude scale, 1 at rest (shader SWAY) */
+	int ref_water_step;     /* 1: centerY's water/sea step snaps on the blended params, as the reference does
+				 * (fixture tests only). 0 (og_world_init): eased across a band, no horizon jolt */
 } og_wstate;
 
 typedef struct og_cam {
@@ -106,6 +108,15 @@ void og_frame(const og_wstate *s, int w, int h, og_frame_uniforms *u, og_cam *ca
  * F = h * 0.9, hzp = og_frame's hz_px. */
 int og_particles(const og_wstate *s, const og_cam *c, int w, int h, float F, float hzp, float pt[OG_NPART][4],
 		 float pf[OG_NPART][4]);
+
+/* a particle cross-fade (the plugin's glides; ptTex has no alpha): of the old set a share 1 - w is kept, of the
+ * new set a share w, picked per index by a fixed golden-ratio sequence so each particle leaves or arrives once
+ * as w rises (old ones out, new ones in, never all at once). A particle identical in both sets is shared and
+ * always kept once. Old first, then new; at most OG_NPART. w is clamped to 0..1: 0 = the old set exactly,
+ * 1 = the new set exactly. Returns the count. */
+int og_particles_crossfade(const float opt[OG_NPART][4], const float opf[OG_NPART][4], int no,
+			   const float npt[OG_NPART][4], const float npf[OG_NPART][4], int nn, float w,
+			   float pt[OG_NPART][4], float pf[OG_NPART][4]);
 
 /* Journey (journeyTick / setJourney / scheduleNext with a seeded xorshift for Math.random), and the
  * deferred band state machine for every place change. og_journey_tick must run every frame (after camZ

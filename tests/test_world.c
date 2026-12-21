@@ -135,6 +135,7 @@ static void state_from(const jv *st, og_wstate *s)
 	s->T = jnum(jget(st, "T"));
 	s->band0 = jnum(jat(jget(st, "band"), 0));
 	s->band1 = jnum(jat(jget(st, "band"), 1));
+	s->ref_water_step = 1; /* the fixture is the reference's snapped step; band_no_jolt checks the eased one */
 }
 
 #define TOL 1e-4
@@ -546,6 +547,126 @@ static void drift_continuity(void)
 	       steps, worst, worst * 255, worst_t, nworst, nworst_t);
 }
 
+/* ---- the eased water/sea step (ruling: no horizon jolt at a band's end) --------------------------- */
+
+static void band_no_jolt(void)
+{
+	/* outside a band the eased centerY is the reference's exactly, for every place */
+	for (int pl = 0; pl < OG_NPLACES; pl++) {
+		og_wstate a, b;
+		og_world_init(&a, 1);
+		a.place = a.placeB = pl;
+		b = a;
+		b.ref_water_step = 1;
+		float pa[OG_NPARAM][4], pb[OG_NPARAM][4];
+		og_world_params(&a, pa, pb);
+		for (double z = 300; z < 400; z += 3.7)
+			CHECK(og_center_y(&a, z, pa, pb) == og_center_y(&b, z, pa, pb), "place %d centerY(%g) differs", pl, z);
+	}
+	/* dunes (sea) -> poppy (no water): step the camera through the band at 1/60 s, Speed 1. The horizon in pixels
+	 * at 480x270 is og_frame's hz_px; its per-frame change must stay under 0.5 px, band end included. */
+	for (int ref = 1; ref >= 0; ref--) {
+		og_wstate s;
+		og_world_init(&s, 1);
+		s.place = 13;
+		s.ref_water_step = ref;
+		og_world_request_place(&s, 7, 0, 19);
+		double b0 = s.band0, b1 = s.band1;
+		float pa[OG_NPARAM][4], pb[OG_NPARAM][4];
+		og_frame_uniforms u;
+		og_cam c;
+		double worst = 0, worst_z = 0, worst_cy = 0, prev_hz = 0, prev_cy = 0;
+		int n = 0;
+		for (s.camZ = b0 - 20; s.camZ < b1 + 20; s.camZ += OG_BASE / 60, n++) {
+			og_world_params(&s, pa, pb);
+			og_frame(&s, 480, 270, &u, &c);
+			double cy = og_center_y(&s, s.camZ, pa, pb) * 270 * 0.9; /* centerY at the camera, ~px */
+			if (n) {
+				if (fabs(u.hz_px - prev_hz) > worst)
+					worst = fabs(u.hz_px - prev_hz), worst_z = s.camZ;
+				if (fabs(cy - prev_cy) > worst_cy)
+					worst_cy = fabs(cy - prev_cy);
+			}
+			prev_hz = u.hz_px;
+			prev_cy = cy;
+		}
+		printf("band_no_jolt (%s step): dunes->poppy band [%.1f, %.1f], %d frames: worst horizon step %.3f px at "
+		       "camZ %.2f, worst centerY step %.3f px\n",
+		       ref ? "reference" : "eased", b0, b1, n, worst, worst_z, worst_cy);
+		if (!ref) {
+			CHECK(worst < 0.5, "eased: horizon step %.3f px at camZ %.2f (bound 0.5 px)", worst, worst_z);
+			CHECK(worst_cy < 0.5, "eased: centerY step %.3f px (bound 0.5 px)", worst_cy);
+		}
+	}
+}
+
+/* ---- particle cross-fade over a glide ----------------------------------------------------------------- */
+
+static void particles_crossfade(void)
+{
+	/* clear -> petals in spring on the meadow at golden: the two sets differ (petals) and share some (birds) */
+	og_wstate a, b;
+	og_world_init(&a, 1);
+	a.place = a.placeB = 6;
+	a.time = 2;
+	a.T = 40;
+	b = a;
+	b.weather = 4;
+	b.season = 0;
+	float pa[OG_NPARAM][4], pb[OG_NPARAM][4];
+	og_world_params(&a, pa, pb);
+	og_cam c = og_camera(&a, pa, pb);
+	og_frame_uniforms u;
+	og_frame(&a, 480, 270, &u, &c);
+	static float opt[OG_NPART][4], opf[OG_NPART][4], npt[OG_NPART][4], npf[OG_NPART][4], pt[OG_NPART][4],
+		pf[OG_NPART][4];
+	int no = og_particles(&a, &c, 480, 270, 243, u.hz_px, opt, opf);
+	int nn = og_particles(&b, &c, 480, 270, 243, u.hz_px, npt, npf);
+	CHECK(nn > no, "petals add particles (%d old, %d new)", no, nn);
+	/* the ends are the two sets exactly */
+	int n0 = og_particles_crossfade((const float(*)[4])opt, (const float(*)[4])opf, no, (const float(*)[4])npt,
+					(const float(*)[4])npf, nn, 0, pt, pf);
+	CHECK(n0 == no && !memcmp(pt, opt, sizeof(float) * 4 * no), "w 0 = the old set");
+	int n1 = og_particles_crossfade((const float(*)[4])opt, (const float(*)[4])opf, no, (const float(*)[4])npt,
+					(const float(*)[4])npf, nn, 1, pt, pf);
+	CHECK(n1 == nn, "w 1 = the new set's count (%d, want %d)", n1, nn);
+	/* stepping w over a 3 s glide at 60 fps: the count moves by at most 2 per frame (one leaving, one arriving),
+	 * and the middle shows some of each */
+	int prev = n0, worst = 0, mid_old = 0, mid_new = 0;
+	for (int k = 1; k <= 180; k++) {
+		float g = k / 180.0f, w = g * g * (3 - 2 * g);
+		int n = og_particles_crossfade((const float(*)[4])opt, (const float(*)[4])opf, no, (const float(*)[4])npt,
+					       (const float(*)[4])npf, nn, w, pt, pf);
+		if (abs(n - prev) > worst)
+			worst = abs(n - prev);
+		prev = n;
+		if (k == 90)
+			for (int i = 0; i < n; i++) {
+				int in_o = 0, in_n = 0;
+				for (int j = 0; j < no; j++)
+					in_o |= !memcmp(pt[i], opt[j], 16);
+				for (int j = 0; j < nn; j++)
+					in_n |= !memcmp(pt[i], npt[j], 16);
+				mid_old += in_o && !in_n;
+				mid_new += in_n && !in_o;
+			}
+	}
+	CHECK(worst <= 2, "count step %d per frame (bound 2)", worst);
+	CHECK(mid_new > 0, "mid-glide shows some of the new set (%d old-only, %d new-only)", mid_old, mid_new);
+	printf("particles_crossfade: %d old, %d new; worst count step %d per frame; mid-glide %d old-only + %d new-only\n",
+	       no, nn, worst, mid_old, mid_new);
+	/* the other way (petals -> clear): mid-glide some petals still fall, the shared ones stay */
+	{
+		int n = og_particles_crossfade((const float(*)[4])npt, (const float(*)[4])npf, nn, (const float(*)[4])opt,
+					       (const float(*)[4])opf, no, 0.5f, pt, pf);
+		CHECK(n > no && n < nn, "petals -> clear at w 0.5: %d particles (between %d and %d)", n, no, nn);
+	}
+	/* shared particles are kept once at every w */
+	n0 = og_particles_crossfade((const float(*)[4])opt, (const float(*)[4])opf, no, (const float(*)[4])opt,
+				    (const float(*)[4])opf, no, 0.5f, pt, pf);
+	CHECK(n0 == no, "identical sets: %d kept at w 0.5 (want %d)", n0, no);
+}
+
 /* ---- v0.1 migration ------------------------------------------------------------------------------- */
 
 static void migrate_look(void)
@@ -669,6 +790,8 @@ int main(void)
 	band_spam();
 	journey_runs();
 	drift_continuity();
+	band_no_jolt();
+	particles_crossfade();
 	migrate_look();
 	audio_mapping();
 	if (fails) {

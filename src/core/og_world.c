@@ -325,7 +325,19 @@ static double center_y(const og_wstate *s, double z, const float pa[][4], const 
 {
 	double p[OG_NPARAM][4];
 	p_at(s, z, pa, pb, p);
-	return gz(z) * p[3][3] + (p[9][2] > 0 ? ledge(z) * p[9][2] : 0) - ((p[3][1] > .01 || p[9][0] > 0) ? .08 : 0);
+	/* the water/sea drop (.08) is a step in the reference, decided on the blended params: across a band
+	 * between a place with water and one without it snapped at the band's end and jolted the horizon. Here it
+	 * is each place's own step blended by the band weight, so it is identical outside a band and continuous
+	 * inside one (ruling: no-jolt outranks the verbatim port). */
+	double step;
+	if (s->ref_water_step) {
+		step = (p[3][1] > .01 || p[9][0] > 0) ? .08 : 0;
+	} else {
+		double w = ss(s->band0, s->band1, z);
+		double da = (pa[3][1] > .01 || pa[9][0] > 0) ? .08 : 0, db = (pb[3][1] > .01 || pb[9][0] > 0) ? .08 : 0;
+		step = da + (db - da) * w;
+	}
+	return gz(z) * p[3][3] + (p[9][2] > 0 ? ledge(z) * p[9][2] : 0) - step;
 }
 float og_center_y(const og_wstate *s, double z, const float pa[][4], const float pb[][4])
 {
@@ -987,4 +999,41 @@ void og_world_drive(og_wstate *s, float dt, float push, float flash, float shimm
 	s->sway += (sw - s->sway) * (1.0f - expf(-dt / OG_SWAY_TAU));
 	if (!isfinite(s->sway))
 		s->sway = 1.0f;
+}
+
+static double xf_key(int i) { return fmod((i + 1) * 0.6180339887498949, 1.0); }
+
+int og_particles_crossfade(const float opt[OG_NPART][4], const float opf[OG_NPART][4], int no,
+			   const float npt[OG_NPART][4], const float npf[OG_NPART][4], int nn, float w,
+			   float pt[OG_NPART][4], float pf[OG_NPART][4])
+{
+	if (!(w >= 0.0f))
+		w = 0.0f;
+	if (w > 1.0f)
+		w = 1.0f;
+	no = clampi(no, 0, OG_NPART);
+	nn = clampi(nn, 0, OG_NPART);
+	int shared_o[OG_NPART] = {0}, shared_n[OG_NPART] = {0};
+	for (int j = 0; j < nn; j++)
+		for (int i = 0; i < no; i++)
+			if (!shared_o[i] && !memcmp(npt[j], opt[i], sizeof(float) * 4) &&
+			    !memcmp(npf[j], opf[i], sizeof(float) * 4)) {
+				shared_o[i] = 1;
+				shared_n[j] = 1;
+				break;
+			}
+	int n = 0;
+	for (int i = 0; i < no && n < OG_NPART; i++)
+		if (shared_o[i] || xf_key(i) >= w) {
+			memcpy(pt[n], opt[i], sizeof(float) * 4);
+			memcpy(pf[n], opf[i], sizeof(float) * 4);
+			n++;
+		}
+	for (int j = 0; j < nn && n < OG_NPART; j++)
+		if (!shared_n[j] && xf_key(j) < w) {
+			memcpy(pt[n], npt[j], sizeof(float) * 4);
+			memcpy(pf[n], npf[j], sizeof(float) * 4);
+			n++;
+		}
+	return n;
 }

@@ -768,16 +768,19 @@ static void og_build_frame(og_source *f, int iw, int ih)
 		if (w < 0.5f) {
 			fr->u.sea[0] = a->sea[0];
 			fr->u.sea[2] = a->sea[2];
-			/* particles (weather, season) from the old settings until the midpoint, on the live camera */
-			og_wstate ps = f->world;
-			ps.time = f->from_state.time;
-			ps.season = f->from_state.season;
-			ps.weather = f->from_state.weather;
-			og_pixel_compute(&ps, iw, ih, &f->frame_b);
-			memcpy(fr->pt, f->frame_b.pt, sizeof(fr->pt));
-			memcpy(fr->pf, f->frame_b.pf, sizeof(fr->pf));
-			fr->np = f->frame_b.np;
 		}
+		/* particles cross-fade: the old settings' set (on the live camera) thins out as the new one fills in */
+		og_wstate ps = f->world;
+		ps.time = f->from_state.time;
+		ps.season = f->from_state.season;
+		ps.weather = f->from_state.weather;
+		og_pixel_compute(&ps, iw, ih, &f->frame_b);
+		static float xpt[OG_NPART][4], xpf[OG_NPART][4];
+		fr->np = og_particles_crossfade((const float(*)[4])f->frame_b.pt, (const float(*)[4])f->frame_b.pf,
+						f->frame_b.np, (const float(*)[4])fr->pt, (const float(*)[4])fr->pf, fr->np,
+						w, xpt, xpf);
+		memcpy(fr->pt, xpt, sizeof(xpt));
+		memcpy(fr->pf, xpf, sizeof(xpf));
 		fr->u.fog[0] = lerpf(a->fog[0], fr->u.fog[0], w);
 		fr->u.fog[1] = lerpf(a->fog[1], fr->u.fog[1], w);
 		fr->u.ray = lerpf(a->ray, fr->u.ray, w);
