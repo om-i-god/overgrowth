@@ -79,3 +79,43 @@ Ownership, procs and the Recur hand-off are as designed. Phase 2 starts after ph
 - Exact palette glide and kick constants within the ranges above.
 - Host-test cases for the new renderer, covering every place, time, season and weather combination,
   distinctness, the place grow-in with no jolt, and budget.
+
+## Builder-check answers (designer's calls)
+
+1. **Verbatim vs budget.** Port it verbatim first. The mockup measured 3.3–8 ms at 480×270 on this Mac in
+   Chrome. If the port is over budget, make only cuts that don't show: march steps, ranges, early-outs.
+   Each cut is proven invisible by a side-by-side parity frame. A visible change goes to the user
+   before it lands. The budget stays a WARN-level host case, as in v0.1.
+2. **Place changes during a grow-in.** Use v0.1's rule: a request during an active band is deferred,
+   and the latest request wins. A manual change with Journey off uses the same band ahead of the
+   camera; it is never an instant swap. The controller's quick L/R uses the same band at a short
+   length.
+3. **Grow-in length is a distance.** The setting becomes **Grow-in**, 4–30 s, default 19 s. That is the
+   mockup's 30 u band at base speed. Band length = setting × 1.6 u/s × the Speed setting, fixed when
+   the band starts. Quick changes use 6 u. Journey's hold between changes stays the reference's 18 u.
+4. **v0.1 compatibility.** The `look` setting migrates once to `place`:
+   - frost → snow forest, lichen → mushroom hollow, roots → redwood giants, tide → coastal dunes
+   - grass → tall-grass prairie, canopy → old-growth forest, fern → fern gully, oldgrowth → old-growth
+     forest
+   - meadow → wildflower meadow, poppy → poppy field, iris → wildflower meadow, bluebonnet →
+     bluebonnet hill
+
+   `autocycle_min` goes away: Journey replaces it, and a value above 0 migrates to Place = Journey.
+   Hotkeys become `overgrowth.next` and `overgrowth.prev` (kept), `overgrowth.place.<id>` (new) and
+   `overgrowth.journey`. Defaults follow the mockup: Old-growth forest, day, summer, clear.
+5. **Host tests.** No full matrix. The cases:
+   - every place renders non-blank at its default;
+   - places are pairwise distinct;
+   - each time, season and weather is exercised on 3 representative places;
+   - grow-in and palette glides stay within the relative no-jolt bound (≤ 1.25 × the steady step, as
+     v0.1);
+   - budget is a WARN.
+
+   **Parity:** headless Chrome renders the reference through `setView` at fixed parameters. The plugin
+   renders the same parameters, and the mean absolute difference must be within a small threshold.
+   It runs on the same Mac GPU, so the hashes agree. Spot-check about 12 combos.
+6. **JS → C** is a verbatim translation. The shader's GLSL is the truth for terrain and path. The C
+   `pathX` and `centerY` are checked against values dumped from the mockup within 1e-4. Particles are
+   ported as written.
+7. **Phase 2** is sketched only, and planned after phase 1's review. Roll rotates the view ray about
+   the forward axis. Steer adds an eased offset to the camera's x and heading on top of `pathX`.
