@@ -986,10 +986,20 @@ void og_world_drive(og_wstate *s, float dt, float push, float flash, float shimm
 	s->push_eased += (push - s->push_eased) * a;
 	s->music_gate += ((hold ? 0.0f : 1.0f) - s->music_gate) * a; /* Hold eases, never steps */
 	float speed = s->speed > 0.0f ? s->speed : 1.0f;
-	if (!(s->speed_e > 0.0f))
+	int first = !(s->speed_e > 0.0f);
+	if (first)
 		s->speed_e = speed;
-	s->speed_e += (speed - s->speed_e) * a; /* a typed Speed change eases too */
-	s->rate = (float)OG_BASE * s->speed_e * (1.0f + 1.5f * music * s->push_eased * s->music_gate);
+	/* a typed Speed change eases too, in log space (a 0.25 -> 3 jump is a ratio, not a distance) */
+	s->speed_e = expf(logf(s->speed_e) + (logf(speed) - logf(s->speed_e)) * a);
+	float target = (float)OG_BASE * s->speed_e * (1.0f + 1.5f * music * s->push_eased * s->music_gate);
+	/* no-jolt cap: the rate changes by under OG_RATE_STEP per 1/60 s step, whatever moved it */
+	if (first || !(s->rate > 0.0f)) {
+		s->rate = target;
+	} else {
+		float k = expf(OG_RATE_STEP * dt * 60.0f);
+		float lo = s->rate / k, hi = s->rate * k;
+		s->rate = target < lo ? lo : (target > hi ? hi : target);
+	}
 	s->camZ += (double)s->rate * dt;
 	s->T += dt;
 	/* kick light: eased attack toward the hit, eased release (never a one-frame step) */

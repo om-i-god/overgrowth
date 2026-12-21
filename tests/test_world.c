@@ -801,19 +801,37 @@ static void audio_mapping(void)
 	for (int i = 0; i < 120; i++)
 		og_world_drive(&s, dt, 0, 0, 1, 1, 0);
 	CHECK(s1 > 1.0f && s1 < s.sway && s.sway > 1.5f, "shimmer sway %.3f -> %.3f", s1, s.sway);
-	/* a typed Speed change eases (tau 0.6 s): no rate step, 63 % after 0.6 s; band length uses the setting */
-	og_world_init(&s, 1);
-	og_world_drive(&s, dt, 0, 0, 0, 1, 0);
-	s.speed = 3;
-	float r0 = s.rate;
-	og_world_drive(&s, dt, 0, 0, 0, 1, 0);
-	CHECK((s.rate - r0) / r0 < 0.06f, "speed 1 -> 3: first step %.4f of the rate (want < 0.06)", (s.rate - r0) / r0);
-	for (int i = 1; i < 36; i++)
-		og_world_drive(&s, dt, 0, 0, 0, 1, 0);
-	frac = (s.rate / OG_BASE - 1) / 2;
-	CHECK(frac > 0.58 && frac < 0.68, "speed after 0.6 s at %.3f of its target", frac);
-	og_world_request_place(&s, 5, 0, 10);
-	CHECK(near(s.band1 - s.band0, 10 * OG_BASE * 3, 1e-4), "band length uses the Speed setting");
+	/* a typed Speed change eases (log space, tau 0.6 s): no rate step over 5 % per 1/60 s, for any jump, also with
+	 * push and Hold moving at the same time; band length uses the setting */
+	{
+		static const float J[][2] = {{1, 3}, {0.25f, 3}, {3, 0.25f}, {0.25f, 1}};
+		for (int k = 0; k < 4; k++)
+			for (int pushed = 0; pushed < 2; pushed++) {
+				og_world_init(&s, 1);
+				s.speed = J[k][0];
+				for (int i = 0; i < 600; i++)
+					og_world_drive(&s, dt, pushed ? 1.0f : 0.0f, 0, 0, 1, 0);
+				s.speed = J[k][1];
+				double w = 0;
+				float pr = s.rate;
+				for (int i = 0; i < 600; i++) {
+					/* with push: the push drops and Hold engages in the same step as the Speed jump */
+					og_world_drive(&s, dt, 0, 0, 0, 1, pushed);
+					double r = fabs(s.rate - pr) / pr;
+					if (r > w)
+						w = r;
+					pr = s.rate;
+				}
+				CHECK(w <= 0.05, "speed %.2f -> %.2f%s: worst per-step rate change %.4f (bound 0.05)", J[k][0],
+				      J[k][1], pushed ? " (+ push off, Hold on)" : "", w);
+				CHECK(near(s.rate, OG_BASE * J[k][1], 1e-3 * J[k][1]), "speed %.2f -> %.2f settles: rate %g",
+				      J[k][0], J[k][1], s.rate);
+				printf("audio_mapping: speed %.2f -> %.2f%s: worst per-step rate change %.4f\n", J[k][0], J[k][1],
+				       pushed ? " (+ push off, Hold on)" : "", w);
+			}
+		og_world_request_place(&s, 5, 0, 10);
+		CHECK(near(s.band1 - s.band0, 10 * OG_BASE * 1.0, 1e-4), "band length uses the Speed setting (1)");
+	}
 	/* T advances with dt; NaN inputs are ignored */
 	og_world_init(&s, 1);
 	og_world_drive(&s, 0.05f, NAN, NAN, NAN, NAN, 0);

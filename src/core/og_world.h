@@ -22,6 +22,7 @@
 #define OG_BAND_LEAD 70.0     /* a requested band starts this far ahead of the camera (see og_world.c) */
 #define OG_JOURNEY_HOLD 18.0  /* Journey: units between one band's end and the next band's start */
 #define OG_PUSH_TAU 0.6f      /* music push and Hold easing, seconds (v0.1's eased path) */
+#define OG_RATE_STEP 0.045f  /* flight rate: max log change per 1/60 s step (under 5 %) */
 #define OG_LIFT_ATTACK 0.04f  /* kick lift attack, seconds */
 #define OG_LIFT_RELEASE 0.1f  /* kick lift release, seconds (v0.1's 0.85 per 1/60 s frame) */
 #define OG_SWAY_GAIN 1.2f     /* shimmer x music -> sway amplitude boost */
@@ -142,7 +143,8 @@ const char *og_migrate_place(const char *look, long long autocycle_min);
 int og_world_target(const og_wstate *s);
 
 /* the audio mapping, one frame: push (0..1, e.g. max(gust, flow)), flash (0..1 kick light), shimmer (0..1),
- * music (0..1 amount), hold. speed_e eases toward speed (band lengths use speed itself). Advances camZ by rate x dt and T by dt; writes rate, lift, sway.
+ * music (0..1 amount), hold. speed_e eases toward speed in log space (band lengths use speed itself); the
+ * rate's change per 1/60 s step is capped at OG_RATE_STEP (log). Advances camZ by rate x dt and T by dt; writes rate, lift, sway.
  *   rate = OG_BASE x speed_e x (1 + 1.5 x music x push_eased x music_gate)
  *   lift follows flash x music (OG_LIFT_ATTACK up, OG_LIFT_RELEASE down); sway = 1 + gain x shimmer x music,
  *   eased. dt is clamped to 0..0.1; NaN inputs read as 0. */
