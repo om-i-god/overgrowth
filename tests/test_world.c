@@ -352,7 +352,13 @@ static void frame_matches(void)
 		og_frame(&s, 480, 270, &fu, &c);
 		v4("SUN", i, fu.sun, jget(u, "SUN"), 4);
 		v4("CLD", i, fu.cld, jget(u, "CLD"), 4);
-		v4("XTRA", i, fu.xtra, jget(u, "XTRA"), 4);
+		/* XTRA z/w (glow, sea backdrop) are weights across a band in the plugin (og_frame); outside a band
+		 * they are the reference's flags */
+		int band = s.band0 < OG_BAND_NONE;
+		v4("XTRA", i, fu.xtra, jget(u, "XTRA"), band ? 2 : 4);
+		if (band)
+			for (int k = 2; k < 4; k++)
+				CHECK(fu.xtra[k] >= 0 && fu.xtra[k] <= 1, "state %d XTRA[%d] = %g", i, k, fu.xtra[k]);
 		v4("SEA", i, fu.sea, jget(u, "SEA"), 4);
 		v4("WX", i, fu.wx, jget(u, "WX"), 4);
 		v4("FOG", i, fu.fog, jget(u, "FOG"), 2);
@@ -777,6 +783,37 @@ static void audio_mapping(void)
 	for (int i = 0; i < 600; i++)
 		og_world_drive(&s, dt, 1, 0, 0, 1, 1);
 	CHECK(near(s.rate, OG_BASE, 1e-3), "held rate %g (want BASE)", s.rate);
+	/* at dt 1/30 s (a 30 fps canvas) the mapping keeps time: the same advance per second in silence, the push
+	 * tau, the 40 ms lift attack, and the rate cap per second (OG_RATE_STEP per 1/60 s: exp(2 x 0.045) per step) */
+	{
+		const float d30 = 1.0f / 30;
+		og_wstate a;
+		og_world_init(&a, 1);
+		double za = a.camZ;
+		for (int i = 0; i < 30; i++)
+			og_world_drive(&a, d30, 0, 0, 0, 0.7f, 0);
+		CHECK(near(a.camZ - za, OG_BASE, 1e-3), "dt 1/30: silent camZ advance %g over 1 s", a.camZ - za);
+		og_world_init(&a, 1);
+		for (int i = 0; i < 18; i++)
+			og_world_drive(&a, d30, 1, 0, 0, 1, 0);
+		double fr30 = (a.rate / OG_BASE - 1) / 1.5;
+		CHECK(fr30 > 0.5 && fr30 < 0.68, "dt 1/30: push after 0.6 s at %.3f of its target", fr30);
+		og_world_init(&a, 1);
+		og_world_drive(&a, d30, 0, 1, 0, 1, 0);
+		CHECK(a.lift > 0.5f && a.lift < 0.62f, "dt 1/30: lift after one frame %.3f (want ~0.57)", a.lift);
+		og_world_init(&a, 1);
+		double w30 = 0;
+		float p30 = 0;
+		for (int i = 0; i < 30 * 20; i++) {
+			og_world_drive(&a, d30, (i / 15) % 2 ? 1.0f : 0.0f, 0, 0, 1, (i / 39) % 2);
+			if (i && fabs(a.rate - p30) / p30 > w30)
+				w30 = fabs(a.rate - p30) / p30;
+			p30 = a.rate;
+		}
+		CHECK(w30 <= expf(2 * OG_RATE_STEP) - 1 + 1e-4, "dt 1/30: worst per-step rate change %.4f (cap %.4f)", w30,
+		      expf(2 * OG_RATE_STEP) - 1);
+		printf("audio_mapping: dt 1/30 worst per-step rate change %.4f (cap %.4f)\n", w30, expf(2 * OG_RATE_STEP) - 1);
+	}
 	/* square-wave push (0.5 s period) and Hold toggles (1.3 s): per-step rate change <= 5 % */
 	og_world_init(&s, 1);
 	double worst = 0;

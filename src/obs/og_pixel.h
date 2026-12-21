@@ -25,8 +25,13 @@ typedef struct og_pixel_frame {
 	float pa[OG_NPARAM][4], pb[OG_NPARAM][4];
 	float pt[OG_NPART][4], pf[OG_NPART][4];
 	int np;
+	int pid[OG_NPART]; /* the particles' spawn ids (the glide's cross-fade keys) */
 	double T, band0, band1;
 	float lift, sway; /* the plugin's two shader additions: 0 and 1 give the reference picture */
+	float seb[4], seg; /* glide: SEA before the change and the glide weight (u.sea and 1 at rest) */
+	float cldb[4], covb; /* glide: CLD and SUN.w before the change (u.cld and u.sun[3] at rest) */
+	float covw;          /* Drift: the cover's change over the last second (0 at a fixed time) */
+	float spa[4], spb[4]; /* glide: seasonParams' fern, flower, grass height before the change, A and B */
 } og_pixel_frame;
 
 /* graphics thread: the three data textures (0 on failure, nothing left allocated) */
@@ -52,6 +57,15 @@ static inline void og_pixel_textures_destroy(og_pixel_fx *fx)
 	fx->pal = fx->par = fx->pt = NULL;
 }
 
+/* the seasonParams entries a season glide changes: fern PA[1].x, flowers PA[1].w, grass height PA[2].y */
+static inline void og_pixel_season_params(const float p[OG_NPARAM][4], float out[4])
+{
+	out[0] = p[1][0];
+	out[1] = p[1][3];
+	out[2] = p[2][1];
+	out[3] = 0.0f;
+}
+
 /* draw()'s CPU half for state s at w x h (any thread; no graphics calls) */
 static inline void og_pixel_compute(const og_wstate *s, int w, int h, og_pixel_frame *f)
 {
@@ -60,12 +74,19 @@ static inline void og_pixel_compute(const og_wstate *s, int w, int h, og_pixel_f
 	og_world_params(s, f->pa, f->pb);
 	memset(f->pt, 0, sizeof(f->pt));
 	memset(f->pf, 0, sizeof(f->pf));
-	f->np = og_particles(s, &f->cam, w, h, h * 0.9f, f->u.hz_px, f->pt, f->pf);
+	f->np = og_particles_ids(s, &f->cam, w, h, h * 0.9f, f->u.hz_px, f->pt, f->pf, f->pid);
 	f->T = s->T;
 	f->band0 = s->band0;
 	f->band1 = s->band1;
 	f->lift = 0.0f;
 	f->sway = 1.0f;
+	memcpy(f->seb, f->u.sea, sizeof(f->seb));
+	f->seg = 1.0f;
+	memcpy(f->cldb, f->u.cld, sizeof(f->cldb));
+	f->covb = f->u.sun[3];
+	f->covw = 0.0f;
+	og_pixel_season_params(f->pa, f->spa);
+	og_pixel_season_params(f->pb, f->spb);
 }
 
 static inline void og_pixel_set_f(gs_effect_t *e, const char *n, float v)
@@ -141,6 +162,13 @@ static inline void og_pixel_upload(og_pixel_fx *fx, const og_pixel_frame *f, int
 	og_pixel_set_f(e, "ONE", 1.0f);
 	og_pixel_set_f(e, "LIFT", f->lift);
 	og_pixel_set_f(e, "SWAY", f->sway);
+	og_pixel_set_a4(e, "SEB", f->seb);
+	og_pixel_set_f(e, "SEG", f->seg);
+	og_pixel_set_a4(e, "CLDB", f->cldb);
+	og_pixel_set_f(e, "COVB", f->covb);
+	og_pixel_set_f(e, "COVW", f->covw);
+	og_pixel_set_a4(e, "SPA", f->spa);
+	og_pixel_set_a4(e, "SPB", f->spb);
 	og_pixel_set_f(e, "PMAX", (float)(OG_PETAL_MAX_SCALE * og_particle_scl(h)));
 	p = gs_effect_get_param_by_name(e, "palTex");
 	if (p)

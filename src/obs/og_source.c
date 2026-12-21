@@ -37,6 +37,7 @@
 #define OG_NHOTKEYS (OG_NPLACES + 3)
 #define OG_GLIDE_S 3.0f   /* time / season / weather palette glide */
 #define OG_NIGHT_TAU 1.0f /* Drift: the stars ease toward the reference's snapped night value */
+#define OG_AZ_TAU 1.5f    /* Drift: the sun / moon azimuth eases across the reference's dusk/night switches */
 #define OG_RIPPLE_GAIN 1.2f /* ripple x music speeds the shader clock (sway), as v0.1's sway time */
 
 /* what update() reads from the settings; copied by tick */
@@ -70,7 +71,8 @@ typedef struct og_hotkey {
 /* the time/weather-dependent part of a frame, which the glide interpolates */
 typedef struct og_glide_part {
 	float pal[OG_NRAMPS * OG_RAMP][3];
-	float sun[4], cld[4], xtra01[2], sea[4], wx[4], fog[2], ray;
+	float sun[4], cld[4], xtra012[3], sea[4], wx[4], fog[2], ray;
+	float pa[OG_NPARAM][4], pb[OG_NPARAM][4]; /* seasonParams: densities and heights */
 } og_glide_part;
 
 struct og_source {
@@ -100,11 +102,13 @@ struct og_source {
 	int applied; /* the last `want` handed to the world */
 	int a_time, a_season, a_weather; /* the time / season / weather settings applied (a_time -1 = none yet) */
 	float glide;                     /* 0..1 since the last time / season / weather change, 1 = idle */
-	og_glide_part from;              /* the frame shown when the change came (frozen while gliding) */
+	og_glide_part from;              /* a change during a glide: the frame shown when it came (frozen) */
+	int from_frozen;                 /* 1: glide from `from`; 0: from from_state's frame, computed live */
 	og_wstate from_state;            /* the world's time / season / weather before the change (particles) */
 	og_glide_part last;              /* the last frame's glide part */
 	int have_last;
-	float night_e;  /* the uploaded night (stars) */
+	float night_e;  /* the uploaded night (stars, glow) */
+	float az_e;     /* the uploaded sun / moon azimuth (Drift eases it, unwrapped) */
 	float dt_last;  /* the last tick's dt (night easing in render) */
 	og_pixel_frame frame, frame_b;
 	unsigned long long tick_seq, drawn_seq;
@@ -181,7 +185,7 @@ static void og_defaults(obs_data_t *st)
 	obs_data_set_default_bool(st, "hold", false);
 	obs_data_set_default_string(st, "pixel", "480");
 	obs_data_set_default_int(st, "growin", 19);
-	obs_data_set_default_string(st, "resolution", "720p");
+	obs_data_set_default_string(st, "resolution", "1080p"); /* 480 x 270 scales by 4 */
 	og_listen_defaults(st);
 }
 
@@ -233,6 +237,7 @@ static obs_properties_t *og_properties(void *data)
 				    OBS_COMBO_FORMAT_STRING);
 	obs_property_list_add_string(p, "1280 x 720", "720p");
 	obs_property_list_add_string(p, "1920 x 1080", "1080p");
+	obs_property_set_long_description(p, T_("Resolution.Help"));
 	og_listen_properties(props);
 	return props;
 }
@@ -514,6 +519,7 @@ static void *og_create(obs_data_t *settings, obs_source_t *source)
 	og_tblend tb;
 	og_time_blend(f->world.time, &tb);
 	f->night_e = tb.night;
+	f->az_e = tb.az;
 	og_publish(f);
 
 	obs_enter_graphics();
@@ -602,22 +608,28 @@ static void og_glide_take(og_glide_part *g, const og_pixel_frame *fr)
 	memcpy(g->pal, fr->pal, sizeof(g->pal));
 	memcpy(g->sun, fr->u.sun, sizeof(g->sun));
 	memcpy(g->cld, fr->u.cld, sizeof(g->cld));
-	g->xtra01[0] = fr->u.xtra[0];
-	g->xtra01[1] = fr->u.xtra[1];
+	for (int k = 0; k < 3; k++)
+		g->xtra012[k] = fr->u.xtra[k];
+	memcpy(g->pa, fr->pa, sizeof(g->pa));
+	memcpy(g->pb, fr->pb, sizeof(g->pb));
 	memcpy(g->sea, fr->u.sea, sizeof(g->sea));
 	memcpy(g->wx, fr->u.wx, sizeof(g->wx));
 	memcpy(g->fog, fr->u.fog, sizeof(g->fog));
 	g->ray = fr->u.ray;
 }
 
-/* a time / season / weather setting changed: glide from the frame on screen */
+/* a time / season / weather setting changed: glide from the frame on screen. Idle: from the old settings'
+ * frame, recomputed every frame on the live camera (so it never goes stale, hidden or not). During a glide:
+ * from the mixed frame on screen, frozen (it has no settings to recompute it from). */
 static void og_glide_start(og_source *f)
 {
-	f->from_state = f->world;
-	if (f->have_last) {
+	f->from_frozen = f->glide < 1.0f && f->have_last;
+	if (f->from_frozen)
 		f->from = f->last;
+	else
+		f->from_state = f->world;
+	if (f->have_last)
 		f->glide = 0.0f;
-	}
 }
 
 /* applies an og_view request (graphics thread) */
@@ -630,6 +642,12 @@ static void og_apply_view(og_source *f, const og_view_req *v)
 		s->band0 = OG_BAND_NONE;
 		s->band1 = OG_BAND_NONE + 1;
 		s->pending = -1;
+		/* Journey is off now: the request is this place, so a later Journey (setting or hotkey) applies again
+		 * and the old want is not re-applied over the view */
+		pthread_mutex_lock(&f->mu);
+		f->want = v->place;
+		pthread_mutex_unlock(&f->mu);
+		f->applied = v->place;
 	}
 	if (v->time_set)
 		s->time = v->time;
@@ -643,10 +661,15 @@ static void og_apply_view(og_source *f, const og_view_req *v)
 	}
 	if (v->frozen >= 0)
 		f->frozen = v->frozen;
-	f->glide = 1.0f; /* the view is exact: no glide, the reference's night */
-	og_tblend tb;
-	og_time_blend(s->time, &tb);
-	f->night_e = tb.night;
+	/* a view of place / time / season / weather is exact: no glide, the reference's night and azimuth. A view
+	 * of t alone (the host test pins the camera with it) leaves glides and Drift's easing running. */
+	if (v->place >= 0 || v->time_set || v->season >= 0 || v->weather >= 0) {
+		f->glide = 1.0f;
+		og_tblend tb;
+		og_time_blend(s->time, &tb);
+		f->night_e = tb.night;
+		f->az_e = tb.az;
+	}
 }
 
 static void og_tick(void *data, float seconds)
@@ -720,12 +743,19 @@ static void og_tick(void *data, float seconds)
 	/* stars: Drift eases them toward the reference's snapped night value; a fixed time shows it exactly */
 	og_tblend tb;
 	og_time_blend(s->time, &tb);
-	if (f->a_time == OG_TIME_DRIFT && !f->frozen)
+	if (f->a_time == OG_TIME_DRIFT && !f->frozen) {
 		f->night_e += (tb.night - f->night_e) * (1.0f - expf(-dt / OG_NIGHT_TAU));
-	else
+		/* the azimuth: the reference jumps it at dusk -> night and night -> dawn; ease it the short way */
+		float d = remainderf(tb.az - f->az_e, 6.2831853f);
+		f->az_e = remainderf(f->az_e + d * (1.0f - expf(-dt / OG_AZ_TAU)), 6.2831853f);
+	} else {
 		f->night_e = tb.night;
+		f->az_e = tb.az;
+	}
 	if (!isfinite(f->night_e))
 		f->night_e = tb.night;
+	if (!isfinite(f->az_e))
+		f->az_e = tb.az;
 
 	f->tick_seq++;
 	og_publish(f);
@@ -733,43 +763,61 @@ static void og_tick(void *data, float seconds)
 
 /* ------------------------------------------------------------------------------------------- render */
 
-/* the frame to draw at iw x ih: the world, with the glide, the eased night, LIFT and SWAY */
+/* the frame to draw at iw x ih: the world, with the glide, the eased night and azimuth, LIFT and SWAY */
 static void og_build_frame(og_source *f, int iw, int ih)
 {
 	og_pixel_frame *fr = &f->frame;
 	og_pixel_compute(&f->world, iw, ih, fr);
+	fr->u.sun[0] = f->az_e;
 	fr->u.sun[2] = f->night_e;
+	fr->u.xtra[2] = fr->u.glow_w * f->night_e; /* the glow follows the eased night */
+	if (f->a_time == OG_TIME_DRIFT && !f->frozen) {
+		/* clouds the drifting cover reaches dissolve in over a second (COVW) instead of popping */
+		og_tblend t0, t1;
+		og_time_blend(f->world.time, &t0);
+		og_time_blend(fmodf(f->world.time - 1.0f / 70.0f + 5.0f, 5.0f), &t1);
+		fr->covw = fabsf(t0.cov - t1.cov);
+	}
 	if (f->glide < 1.0f) {
 		float g = f->glide, w = g * g * (3.0f - 2.0f * g);
-		const og_glide_part *a = &f->from;
-		for (int i = 0; i < OG_NRAMPS * OG_RAMP; i++)
-			for (int c = 0; c < 3; c++)
-				fr->pal[i][c] = lerpf(a->pal[i][c], fr->pal[i][c], w);
-		for (int k = 0; k < 4; k++) {
-			fr->u.sun[k] = lerpf(a->sun[k], fr->u.sun[k], w);
-			fr->u.cld[k] = lerpf(a->cld[k], fr->u.cld[k], w);
-			fr->u.wx[k] = lerpf(a->wx[k], fr->u.wx[k], w);
-		}
-		fr->u.xtra[0] = lerpf(a->xtra01[0], fr->u.xtra[0], w);
-		fr->u.xtra[1] = lerpf(a->xtra01[1], fr->u.xtra[1], w);
-		/* season index and winter flag are thresholds in the shader: they switch at the midpoint; snow cover
-		 * and blossom amount glide */
-		fr->u.sea[1] = lerpf(a->sea[1], fr->u.sea[1], w);
-		fr->u.sea[3] = lerpf(a->sea[3], fr->u.sea[3], w);
-		if (w < 0.5f) {
-			fr->u.sea[0] = a->sea[0];
-			fr->u.sea[2] = a->sea[2];
-		}
-		/* particles cross-fade: the old settings' set (on the live camera) thins out as the new one fills in */
+		/* the old settings on the live camera: the glide's start (unless frozen) and the particles' old set */
 		og_wstate ps = f->world;
 		ps.time = f->from_state.time;
 		ps.season = f->from_state.season;
 		ps.weather = f->from_state.weather;
 		og_pixel_compute(&ps, iw, ih, &f->frame_b);
+		og_glide_part live;
+		const og_glide_part *a = &f->from;
+		if (!f->from_frozen) {
+			og_tblend tb;
+			og_time_blend(ps.time, &tb);
+			f->frame_b.u.xtra[2] = f->frame_b.u.glow_w * tb.night;
+			og_glide_take(&live, &f->frame_b);
+			a = &live;
+		}
+		for (int i = 0; i < OG_NRAMPS * OG_RAMP; i++)
+			for (int c = 0; c < 3; c++)
+				fr->pal[i][c] = lerpf(a->pal[i][c], fr->pal[i][c], w);
+		for (int k = 0; k < 4; k++) {
+			if (k < 3) /* cover (sun[3]) and the cloud styles: the shader dissolves old into new (CLDB, COVB) */
+				fr->u.sun[k] = lerpf(a->sun[k], fr->u.sun[k], w);
+			fr->u.wx[k] = lerpf(a->wx[k], fr->u.wx[k], w);
+		}
+		memcpy(fr->cldb, a->cld, sizeof(fr->cldb));
+		fr->covb = a->sun[3];
+		for (int k = 0; k < 3; k++)
+			fr->u.xtra[k] = lerpf(a->xtra012[k], fr->u.xtra[k], w);
+		/* seasonParams (fern, flower and grass amounts): the shader switches them object by object (SPA/SPB) */
+		og_pixel_season_params(a->pa, fr->spa);
+		og_pixel_season_params(a->pb, fr->spb);
+		/* the season uniforms: the shader takes the old or the new set per object (its hash against SEG) */
+		memcpy(fr->seb, a->sea, sizeof(fr->seb));
+		fr->seg = w;
+		/* particles cross-fade: the old settings' set (on the live camera) thins out as the new one fills in */
 		static float xpt[OG_NPART][4], xpf[OG_NPART][4];
-		fr->np = og_particles_crossfade((const float(*)[4])f->frame_b.pt, (const float(*)[4])f->frame_b.pf,
-						f->frame_b.np, (const float(*)[4])fr->pt, (const float(*)[4])fr->pf, fr->np,
-						w, xpt, xpf);
+		fr->np = og_particles_crossfade_ids((const float(*)[4])f->frame_b.pt, (const float(*)[4])f->frame_b.pf,
+						    f->frame_b.pid, f->frame_b.np, (const float(*)[4])fr->pt,
+						    (const float(*)[4])fr->pf, fr->pid, fr->np, w, xpt, xpf);
 		memcpy(fr->pt, xpt, sizeof(xpt));
 		memcpy(fr->pf, xpf, sizeof(xpf));
 		fr->u.fog[0] = lerpf(a->fog[0], fr->u.fog[0], w);

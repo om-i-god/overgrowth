@@ -59,6 +59,22 @@ uniform float ONE = 1.0;  // loop bound key: always 1 (see above); the C side ma
 // the plugin's two additions to the reference (defaults give the reference picture exactly):
 uniform float LIFT = 0.0; // kick light: added to the sky ramp index and the moon disc (dithered ramp steps, eased on the CPU); the day sun is already the top step
 uniform float SWAY = 1.0; // shimmer: scales the grass / foliage sway amplitude
+// season glide (plugin): SEB = the season uniforms before a change, SEG = the glide weight 0..1. Each object
+// takes SEA or SEB by its own hash against SEG (seaO), so crowns turn bare, snow settles and flowers close
+// one object at a time; ground snow lerps (seaL). At rest SEG = 1 and SEB = SEA: the reference exactly.
+uniform float4 SEB = float4(1.,0.,0.,0.);
+uniform float SEG = 1.0; // the glide weight of any time / season / weather change (1 = none)
+// the clouds before a glide: CLDB = CLD, COVB = SUN.w. Each sky pixel takes the old or the new cloud set by
+// its Bayer cell against SEG, so a cloud dissolves in rather than appearing in one frame.
+uniform float4 CLDB = float4(0.,0.,0.,0.);
+uniform float COVB = 0.;
+// Drift: how far the cloud cover moved over the last second; each sky pixel lags by its Bayer share of it, so
+// a cloud the cover reaches dissolves in over that second (0 at a fixed time: the reference)
+uniform float COVW = 0.;
+// the season params before a glide, place A / place B: (fern, flower, grass height) = PA[1].x, PA[1].w,
+// PA[2].y (seasonParams changes only these). An object not yet switched (keyNew) uses them.
+uniform float4 SPA = float4(0.,0.,0.,0.);
+uniform float4 SPB = float4(0.,0.,0.,0.);
 // perf only: the largest particle scale in px, OG_PETAL_MAX_SCALE x og_particle_scl(h) (og_world.h), set by
 // og_pixel_upload; particles() derives its reject bound from it
 uniform float PMAX = 3.0;
@@ -166,6 +182,15 @@ float n2(float2 p){float2 i=floor(p),f=p-i;f=f*f*(3.-2.*f);int2 c=int2(i);
 float bay(float2 q){int2 i=int2(q)&3;int a=(((i.x^i.y)&1)<<1)|(i.y&1);int b=((((i.x^i.y)>>1)&1)<<1)|((i.y>>1)&1);return (float(a*4+b)+.5)/16.;}
 float3 ramp(inout Ctx G,int r,float v){int i=int(floor(clamp(v,0.,1.)*5.+bay(G.Q)));return PP(r*6+min(i,5));}
 float3 pal(int r,int i){return PP(r*6+i);}
+// an object's season uniforms: its hash (90 %) plus the Bayer cell (10 %) against SEG, so each object
+// dissolves over a tenth of the glide; the key stays in [0.003, 0.997], so SEG 1 is SEA and 0 is SEB
+float4 seaO(inout Ctx G,uint s){if(SEG>=1.)return SEA;return rk(s,251)*.9+bay(G.Q)*.1<SEG?SEA:SEB;}
+float4 seaL(){return SEG>=1.?SEA:lerp(SEB,SEA,SEG);}
+// an object's season params: the new ones (Pm) once its key passes SEG, else the old (SPA/SPB at Wb)
+bool keyNew(inout Ctx G,uint s){if(SEG>=1.)return true;return rk(s,253)*.9+bay(G.Q)*.1<SEG;}
+float3 spOld(inout Ctx G){return lerp(SPA.xyz,SPB.xyz,G.Wb);}
+// the night glow (XTRA.z, 0..1 eased): the same per-object dissolve
+bool glowO(inout Ctx G,uint s){if(XTRA.z>=1.)return true;if(XTRA.z<=0.)return false;return rk(s,252)*.9+bay(G.Q)*.1<XTRA.z;}
 bool dth(inout Ctx G,float a,float2 off){return bay(G.Q+off)<a;}
 float sdSeg(float2 p,float2 a,float2 b,out float h){float2 pa=p-a,ba=b-a;h=clamp(dot(pa,ba)/dot(ba,ba),0.,1.);return length(pa-ba*h);}
 
@@ -252,7 +277,7 @@ bool bare(inout Ctx G,float2 p,float th,float sc,uint s,float side,float px,floa
   float h3=0.;float d3=sdSeg(p,e,e3,h3);
   if(d<w||d2<w2||d3<w2){
    G.M=R_BARK;G.SH=.34+.18*side*sign(p.x)+.08*rk(s,55+i);
-   if(SEA.y>.25){float2 dir=normalize(e-o0);float cr=dir.x*(p.y-o0.y)-dir.y*(p.x-o0.x);
+   if(seaO(G,s).y>.25){float2 dir=normalize(e-o0);float cr=dir.x*(p.y-o0.y)-dir.y*(p.x-o0.x);
     if(d<w&&cr*sign(dir.x+1e-4)>w*.15){G.M=R_SNOW;G.SH=.78;}}
    return true;}
  }
@@ -276,10 +301,11 @@ bool oak(inout Ctx G,float lx,float ly,float sc,uint s,float side,float px){
  float x=lx-lean*ly;
  float cR=(1.0+.3*rk(s,7))*sc;
  float2 cc=float2(lean*th*1.1+(rk(s,8)-.5)*.3*sc,th+cR*.55);
- if(SEA.z<.5){
+ float4 se=seaO(G,s);
+ if(se.z<.5){
   int rm=R_LEAF;float vo=0.;
-  if(SEA.w>0.&&rk(s,9)<SEA.w)rm=R_BLOSSOM;
-  if(SEA.x>1.5&&SEA.x<2.5)vo=(rk(s,9)-.5)*.45;
+  if(se.w>0.&&rk(s,9)<se.w)rm=R_BLOSSOM;
+  if(se.x>1.5&&se.x<2.5)vo=(rk(s,9)-.5)*.45;
   if(crown(G,float2(lx,ly)-cc,cR,sc,s,side,px,rm,vo,7,1.))return true;
  }else{if(bare(G,float2(x,ly),th,sc,s,side,px,1.))return true;}
  float tw=(.16+.09*rk(s,6))*sc;
@@ -287,7 +313,7 @@ bool oak(inout Ctx G,float lx,float ly,float sc,uint s,float side,float px){
  if(G.Pm8.w>.2){for(int k=0;k<3;k++){float by=(.3+1.1*rk(s,200+k))*sc;float sd=rk(s,203+k)<.5?-1.:1.;float bw=(.1+.1*rk(s,206+k))*sc;
   float wb=tw*(1.+.8*exp(-by*3./sc));float2 q=float2((x-sd*wb*.8)*sd,ly-by);
   if(q.x>0.&&q.y<.02*sc&&length(float2(q.x/bw,q.y/(.055*sc)))<1.){G.M=R_FUNGI;G.SH=q.y>-.012*sc?.8:.45-.3*(q.x/bw);
-   if(XTRA.z>.5&&rk(s,209+k)<.6){G.M=R_GLOW;G.SH=.5+.4*(q.y/(.055*sc)+1.);}return true;}}}
+   if(glowO(G,s)&&rk(s,209+k)<.6){G.M=R_GLOW;G.SH=.5+.4*(q.y/(.055*sc)+1.);}return true;}}}
  if(abs(x)<w&&ly<th+cR*.4&&ly>-.05){barkShade(G,x,ly,w,sc,s,side,px);return true;}
  float h=0.;float bs=rk(s,11)>.5?1.:-1.;
  float d=sdSeg(float2(x,ly),float2(0.,th*.78),float2(bs*.95*sc,th+.35*sc),h);
@@ -334,7 +360,7 @@ bool pine(inout Ctx G,float lx,float ly,float sc,uint s,float side,float px){
   float nd=lerp(.5,hh(int(floor(lx/(.05*sc))),int(jr)+int(s&255u)),lodj);
   v+=(nd-.5)*.18;
   G.M=R_PINE;G.SH=v;
-  float sn=SEA.y;
+  float sn=seaO(G,s).y;
   if(sn>.15&&tf>.3&&(wd-abs(lx))<.16*sc*(.5+sn)&&nd<.4+sn*.5){G.M=R_SNOW;G.SH=.6+.3*max(lt,0.);}
   if(sn>.15&&u>.93){G.M=R_SNOW;G.SH=.8;}
   return true;}
@@ -446,7 +472,7 @@ bool sunflowers(inout Ctx G,float wx,float wy,float zw,int zi,int lv,float px,fl
   float r=.16+.09*rk(s,4);
   float2 e=hp*float2(1./(.72+.28*rk(s,5)),1.);
   float l=length(e),a=atan2(e.y,e.x);
-  bool wint=SEA.x>2.5;
+  bool wint=seaO(G,s).x>2.5;
   if(l<r*.55){G.M=R_GOLD;float lod=clamp(r/px*.08-.5,0.,1.);float2 sd=floor(e/max(r*.09,px));
    G.SH=.12+.1*(e.y/r)+(l>r*.4?.14:0.)+.14*step(.6,hh(int(sd.x),int(sd.y)+int(s&255u)))*lod;if(wint)G.SH*=.6;return true;}
   float pet=r*(.86+.14*cos(a*17.+rk(s,6)*6.));
@@ -474,12 +500,13 @@ struct Cr {
 	float th;
 	float spread;
 };
-Cr treeHead(int sp,float lx,float ly,float sc,uint s){
+Cr treeHead(inout Ctx G,int sp,float lx,float ly,float sc,uint s){
  Cr k;k.kind=0;k.p=float2(0.,0.);k.Rr=1.;k.sc=sc;k.rm=R_LEAF;k.voff=0.;k.n=6;k.sq=1.;k.th=1.;k.spread=1.;
  if(sp==1){
   float th0=(3.8+1.4*rk(s,5))*sc;
   float2 cc=float2((rk(s,6)-.5)*.4*sc,th0*.84);
-  if(SEA.z<.5){float vo=(SEA.x>1.5&&SEA.x<2.5)?.3:.16;
+  float4 se=seaO(G,s);
+  if(se.z<.5){float vo=(se.x>1.5&&se.x<2.5)?.3:.16;
    k.kind=1;k.p=float2(lx,ly)-cc;k.Rr=.82*sc;k.sc=sc*.65;k.rm=R_LEAF;k.voff=vo;k.n=6;k.sq=1.1;}
   else{k.kind=2;k.p=float2(lx-cc.x*.5,ly);k.th=th0*.72;k.sc=sc*.6;k.spread=.7;}
  }else if(sp==3){
@@ -487,7 +514,7 @@ Cr treeHead(int sp,float lx,float ly,float sc,uint s){
   float cR=(1.25+.3*rk(s,7))*sc;
   float2 cc=float2((rk(s,6)-.5)*.5*sc,H+.25*sc);
   float2 p=float2(lx,ly);
-  if(SEA.z<.5){k.kind=1;k.p=p-cc;k.Rr=cR;k.sc=sc;k.rm=R_CYP;k.voff=0.;k.n=6;k.sq=1.9;}
+  if(seaO(G,s).z<.5){k.kind=1;k.p=p-cc;k.Rr=cR;k.sc=sc;k.rm=R_CYP;k.voff=0.;k.n=6;k.sq=1.9;}
   else{k.kind=2;k.p=p;k.th=H+.1;k.sc=sc*.8;k.spread=1.3;}
  }else if(sp==4){
   float sc1=min(sc,1.);
@@ -521,7 +548,7 @@ bool trees(inout Ctx G,float wx,float wy,float zw,int zi,float px,float cmx){
   float ly=wy-gy;if(ly<-.1||ly>8.)continue;
   float sc=.75+.55*rk(s,3);
   float side=sign(pc-cx);
-  Cr k=treeHead(sp,lx,ly,sc,s);
+  Cr k=treeHead(G,sp,lx,ly,sc,s);
   bool hit=false;
   if(k.kind==1)hit=crown(G,k.p,k.Rr,k.sc,s,side,px,k.rm,k.voff,k.n,k.sq);
   else if(k.kind==2)hit=bare(G,k.p,k.th,k.sc,s,side,px,k.spread);
@@ -571,7 +598,7 @@ bool rock(inout Ctx G,float lx,float ly,float sc,uint s,float side,float px){
   float layer=frac(ly/(.07*sc)+.3*n1(x*3.));
   G.M=R_LIME;G.SH=.45+.15*side*x+(ly>top-.03*sc?.28:0.)+((layer<.2&&.07*sc/px>2.)?-.22:0.);
   if(abs(x)>.9)G.SH-=.15;
-  if(SEA.y>.25&&ly>top-.04*sc){G.M=R_SNOW;G.SH=.75;}
+  if(seaO(G,s).y>.25&&ly>top-.04*sc){G.M=R_SNOW;G.SH=.75;}
   return true;}
  float rw=(.25+.32*rk(s,80))*sc,rh=rw*(.55+.3*rk(s,81));
  float x=lx/rw,y=ly/rh;
@@ -584,7 +611,7 @@ bool rock(inout Ctx G,float lx,float ly,float sc,uint s,float side,float px){
  G.M=R_ROCK;G.SH=.3+.38*lt;
  if(abs(n2(float2(x*4.,y*3.)+float(s&31u))-.5)<.03&&rw/px>12.)G.SH-=.25;
  if(G.Pm5.w>.3&&y>top*.55&&n2(float2(x*5.,y*5.))>.4){G.M=R_FERN;G.SH=.42+.3*lt;}
- if(SEA.y>.25&&y>top*.62){G.M=R_SNOW;G.SH=.7+.2*lt;}
+ if(seaO(G,s).y>.25&&y>top*.62){G.M=R_SNOW;G.SH=.7+.2*lt;}
  return true;
 }
 bool pear(inout Ctx G,float lx,float ly,float sc,uint s,float side,float px){
@@ -594,7 +621,7 @@ bool pear(inout Ctx G,float lx,float ly,float sc,uint s,float side,float px){
   float rx=.1+.03*rk(s,90+i),ry=.15+.03*rk(s,96+i);
   float2 d=p-c;float ca=cos(a),sa=sin(a);float2 q=float2(ca*d.x+sa*d.y,-sa*d.x+ca*d.y);
   float2 qn=q/float2(rx,ry);float l=length(qn);
-  if(i>=1&&rk(s,102+i)<.6&&SEA.x<2.5){float2 tp=c+float2(-sa,ca)*ry*.95;if(length(p-tp)<.042){G.M=rk(s,108)<.55?R_BLOSSOM:R_SUN;G.SH=.55+.35*((p.y-tp.y)/.042);return true;}}
+  if(i>=1&&rk(s,102+i)<.6&&seaO(G,s).x<2.5){float2 tp=c+float2(-sa,ca)*ry*.95;if(length(p-tp)<.042){G.M=rk(s,108)<.55?R_BLOSSOM:R_SUN;G.SH=.55+.35*((p.y-tp.y)/.042);return true;}}
   if(l<1.){G.M=R_CACT;G.SH=.4+.28*dot(qn,normalize(float2(.5*side,.8)))-(l>.86?.14:0.);
    if(px<.01*sc&&hh(int(floor(q.x*30.)),int(floor(q.y*30.))+i)>.9)G.SH=.88;
    return true;}
@@ -610,9 +637,9 @@ bool ocotillo(inout Ctx G,float lx,float ly,float sc,uint s,float px){
   float t=ly/(cos(a)*L);if(t<0.||t>1.)continue;
   float cx=sin(a)*t*L+.08*sc*t*t*sign(a);
   float dx=lx-cx;float w=max(.016*sc,.5*px);
-  if(t>.86&&SEA.x<2.5&&abs(dx)<max(.03*sc,.6*px)){G.M=R_FIRE;G.SH=.45+.5*(t-.86)/.14;return true;}
+  if(t>.86&&seaO(G,s).x<2.5&&abs(dx)<max(.03*sc,.6*px)){G.M=R_FIRE;G.SH=.45+.5*(t-.86)/.14;return true;}
   if(abs(dx)<w){G.M=R_DIRT;G.SH=.2+.15*sign(dx);return true;}
-  if(SEA.x<1.5&&px<.02*sc&&abs(dx)<w*2.4&&frac(t*L*14.+float(i)*.37)<.35){G.M=R_CACT;G.SH=.62;return true;}
+  if(seaO(G,s).x<1.5&&px<.02*sc&&abs(dx)<w*2.4&&frac(t*L*14.+float(i)*.37)<.35){G.M=R_CACT;G.SH=.62;return true;}
  }
  return false;
 }
@@ -633,7 +660,7 @@ bool yucca(inout Ctx G,float lx,float ly,float sc,uint s,float side,float px){
  return false;
 }
 bool fungi(inout Ctx G,float lx,float ly,float sc,uint s,float side,float px){
- int ty=int(rk(s,150)*3.);bool glow=XTRA.z>.5;
+ int ty=int(rk(s,150)*3.);bool glow=glowO(G,s);
  if(ty==0){
   float L=(.6+.3*rk(s,151))*sc,r=(.16+.1*rk(s,152))*sc;
   float y=ly-r;float ex=max(abs(lx)-L,0.);float d=length(float2(ex,y));
@@ -664,11 +691,14 @@ bool fungi(inout Ctx G,float lx,float ly,float sc,uint s,float side,float px){
  return false;
 }
 bool under(inout Ctx G,float wx,float wy,float zw,int zi,float px,float cmx){
- float4 u4=G.Pm1,u8=G.Pm8;float a0=u4.x,a1=a0+u4.y,a2=a1+u4.z,a3=a2+u8.x,a4=a3+u8.y,a5=a4+u8.z,tot=a5+u8.w;if(tot<.01)return false;
+ float4 u8=G.Pm8;float3 po=spOld(G);
+ if(max(G.Pm1.x,po.x)+G.Pm1.y+G.Pm1.z+u8.x+u8.y+u8.z+u8.w<.01)return false;
  const float UC=.95;
  float pc=pathX(zw);float ph=max(G.Pm4.x*.6,max(G.Pm3.y+.1,.5));
  int c0=int(floor(wx/UC));
  for(int j=-1;j<=int(ONE);j++){int c=c0+j;uint s=hs2(c,zi*11+5);s=hu(s^uint(rk(s,15)<G.Wb?SEED.y:SEED.x));
+  float4 u4=G.Pm1;if(!keyNew(G,s))u4.x=po.x;
+  float a0=u4.x,a1=a0+u4.y,a2=a1+u4.z,a3=a2+u8.x,a4=a3+u8.y,a5=a4+u8.z,tot=a5+u8.w;
   float cx=(float(c)+.15+.7*rk(s,0))*UC;
   float lx=wx-cx;if(abs(lx)>1.)continue;
   if(abs(cx-pc)<ph)continue;
@@ -678,8 +708,9 @@ bool under(inout Ctx G,float wx,float wy,float zw,int zi,float px,float cmx){
   float ly=wy-gy;if(ly<-.05||ly>(sp==4?2.8:sp==5?2.4:1.3))continue;
   float sc=.7+.6*rk(s,3);float side=sign(pc-cx);
   if(sp==0){if(fern(G,lx,ly,sc,s,side,px))return true;}
-  if(sp==1&&SEA.z>.5){if(bare(G,float2(lx,ly),.45*sc,.32*sc,s,side,px,1.2))return true;}
-  else if(sp==1){int rm=SEA.z>.5?R_FERN:(SEA.w>0.&&rk(s,9)<SEA.w*.6?R_BLOSSOM:R_LEAF);
+  float4 se=seaO(G,s);
+  if(sp==1&&se.z>.5){if(bare(G,float2(lx,ly),.45*sc,.32*sc,s,side,px,1.2))return true;}
+  else if(sp==1){int rm=se.z>.5?R_FERN:(se.w>0.&&rk(s,9)<se.w*.6?R_BLOSSOM:R_LEAF);
    if(crown(G,float2(lx,ly)-float2(0.,.32*sc),.42*sc,sc*.55,s,side,px,rm,-.04,5,1.25))return true;}
   if(sp==2){if(rock(G,lx,ly,sc,s,side,px))return true;}
   if(sp==3){if(pear(G,lx,ly,sc,s,side,px))return true;}
@@ -740,8 +771,8 @@ bool flowerHead(inout Ctx G,int sp,float2 hp,float px,uint s,float sc){
  return false;
 }
 bool flowers(inout Ctx G,float wx,float wy,float ly,float zw,int zi,int lv,float px,float dz,float4 cm){
- float dens=G.Pm1.w*lerp(1.,cm.y,.5)*(1.4-.35*cm.x);
- if(dens<.01)return false;
+ float3 po=spOld(G);
+ if(max(G.Pm1.w,po.y)*lerp(1.,cm.y,.5)*(1.4-.35*cm.x)<.01)return false;
  float fc=lv==0?.2:lv==1?.27:.36;
  float fade=lv==0?1.-smoothstep(D1-1.5,D1,dz):lv==1?1.-smoothstep(D2-3.,D2,dz):1.-smoothstep(20.,28.,dz);
  if(fade<=0.)return false;
@@ -752,6 +783,7 @@ bool flowers(inout Ctx G,float wx,float wy,float ly,float zw,int zi,int lv,float
   float fx=(float(c)+.2+.6*rk(s,0))*fc;
   if(abs(wx-fx)>.17)continue;
   float fpat=hh(int(floor(fx*.5)),int(floor(zw*.5))+911);
+  float dens=(keyNew(G,s)?G.Pm1.w:po.y)*lerp(1.,cm.y,.5)*(1.4-.35*cm.x);
   if(rk(s,1)>dens*(.3+.7*fpat))continue;
   if(abs(fx-pc)<.35*G.Pm4.x||(G.Pm9.x>.5&&fx-pc>-.9))continue;
   ly=wy-(G.GY+G.GS*(fx-wx));if(ly<-.02||ly>.6)continue;
@@ -773,8 +805,8 @@ bool grass(inout Ctx G,float wx,float wy,float ly,float zw,int zi,int lv,float p
  float fade=lv==0?1.-smoothstep(D1-1.5,D1,dz):lv==1?1.-smoothstep(D2-3.,D2,dz):1.-smoothstep(10.,15.,dz);
  if(fade<=0.)return false;
  bool sor=G.Pm10.z>.5;
- float gh=(sor?.15:G.Pm2.y)*fade;
- if(ly>gh*1.35)return false;
+ float3 po=spOld(G);
+ if(ly>(sor?.15:max(G.Pm2.y,po.z))*fade*1.35)return false;
  float pc=pathX(zw);float pw=G.Pm4.x;
  float gcx=wx/cw;int ci=int(floor(gcx));int jo=frac(gcx)<.5?-1:0;
  for(int j=0;j<=int(ONE);j++){int c=ci+jo+j;uint s=hs2(c,zi*5+2);
@@ -785,6 +817,7 @@ bool grass(inout Ctx G,float wx,float wy,float ly,float zw,int zi,int lv,float p
   ly=wy-(G.GY+G.GS*(bx-wx));
   float tr=pw>.01?.25+.75*smoothstep(pw*.35,pw+.5,abs(bx-pc)):1.;
   float r=rk(s,2);
+  float gh=(sor?.15:(keyNew(G,s)?G.Pm2.y:po.z))*fade;
   float hb=gh*(.3+.7*r*r)*(.7+.6*cm.z*n1(bx*.6+zw*.3))*tr;
   if(ly>hb+(sor?.05:0.)||ly<0.)continue;
   float yn=min(ly/hb,1.);
@@ -970,7 +1003,7 @@ float3 skyCol(inout Ctx G,float3 rd){
  float2 sd=float2(ax-SUN.x,(ey-SUN.y)*1.08);float sdl=length(sd);
  float night=SUN.z;
  float v=.7-ey*1.1;
- float g=1.-sdl*(night>.5?3.4:2.1);g=floor(g*6.)/6.;
+ float g=1.-sdl*(night>=1.?3.4:night<=0.?2.1:lerp(2.1,3.4,night));g=floor(g*6.)/6.; // halo eases with night (plugin)
  v=max(v,g*.97);
  // LIFT (plugin): the kick lifts the sky ramp (sun halo included) by up to one dithered step
  float3 c=PP(R_SKY*6+min(int(floor(clamp(v,0.,1.)*5.+bay(G.Q)+LIFT)),5));
@@ -981,11 +1014,12 @@ float3 skyCol(inout Ctx G,float3 rd){
    c=tw<-.5?pal(R_SKY,3):(h2>.6?pal(R_SKY,5):pal(R_SKY,4));}
  }
  if(sdl<.034){
-  if(night>.5)c=(length(sd+float2(.016,-.002))<.03)?pal(R_SKY,4+(bay(G.Q)<LIFT?1:0)):pal(R_SKY,5);
+  if(bay(G.Q+float2(3.,1.))<night)c=(length(sd+float2(.016,-.002))<.03)?pal(R_SKY,4+(bay(G.Q)<LIFT?1:0)):pal(R_SKY,5);
   else if(sdl<.028)c=pal(R_SKY,5);
  }
  // storm anvil: one tower fixed in world direction
- if(CLD.w>0.){float a0=-.42+.2*sin(G.RO.z*.002);float dxA=ax-a0;float top=.36*CLD.w;
+ bool cB=false;if(SEG<1.)cB=bay(G.Q+float2(1.,1.))>=SEG;float4 cld=cB?CLDB:CLD; // plugin: the cloud set (see CLDB)
+ if(cld.w>0.){float a0=-.42+.2*sin(G.RO.z*.002);float dxA=ax-a0;float top=.36*cld.w;
   if(ey>-.02&&ey<top){float yn=ey/top;
    float tA=smoothstep(.74,.92,yn);
    float body=.085+.05*(1.-yn)+.06*n1(ey*18.+3.)+.02*n1(ey*70.);
@@ -997,15 +1031,15 @@ float3 skyCol(inout Ctx G,float3 rd){
     float cv=yn<.25?.04:yn<.5?.2:.36;cv+=.2*lt+.22*(n2(float2(ax*70.,ey*70.))-.5)*(1.-tA);if((top-ey)*G.F<1.5||(w-abs(dxA))*G.F<1.2&&lt>0.)cv+=.3;
     c=ramp(G,R_CLOUD,cv);}}}
  // mackerel sky: rows of small puffs on a perspective deck
- if(CLD.z>0.&&ey>.1){float2 pc=rd.xz/max(rd.y,.01)*1.35+float2(T*.02,G.RO.z*.03);float2 ci=floor(pc);float2 f=pc-ci-.5;
+ if(cld.z>0.&&ey>.1){float2 pc=rd.xz/max(rd.y,.01)*1.35+float2(T*.02,G.RO.z*.03);float2 ci=floor(pc);float2 f=pc-ci-.5;
   uint hs=hs2(int(ci.x),int(ci.y)+400);f-=(float2(rk(hs,0),rk(hs,1))-.5)*.35;
   float r=.24+.12*rk(hs,2);
-  if(rk(hs,3)<CLD.z*(.5+.6*n2(pc*.12))&&length(f*float2(1.,1.35))<r&&dth(G,smoothstep(.1,.22,ey),float2(1.,3.)))
+  if(rk(hs,3)<cld.z*(.5+.6*n2(pc*.12))&&length(f*float2(1.,1.35))<r&&dth(G,smoothstep(.1,.22,ey),float2(1.,3.)))
    c=ramp(G,R_CLOUD,f.y>r*.2?.86:f.y<-r*.3?.36:.62);}
  // high cirrus streaks
- if(CLD.y>0.&&ey>.09){float u=ax+T*.0015;float st=n2(float2(u*2.2+ey*3.,ey*46.))*n1(u*1.4+ey*2.+9.);float th=1.-.45*CLD.y;
+ if(cld.y>0.&&ey>.09){float u=ax+T*.0015;float st=n2(float2(u*2.2+ey*3.,ey*46.))*n1(u*1.4+ey*2.+9.);float th=1.-.45*cld.y;
   if(st>th&&dth(G,(st-th)*7.*smoothstep(.09,.16,ey),float2(2.,1.)))c=ramp(G,R_CLOUD,.8);}
- float cov=SUN.w*CLD.x;
+ float cv0=cB?COVB:SUN.w;if(COVW>0.)cv0-=COVW*bay(G.Q+float2(2.,2.));float cov=cv0*cld.x;
  for(int b=0;b<3;b++){
   float fb=float(b);
   float e0=.05+.1*fb+.03*fb*fb;
@@ -1032,14 +1066,16 @@ bool backdrop(inout Ctx G,float3 rd,out float3 col){
  float ax=atan2(rd.x,rd.z),ey=rd.y/length(rd.xz);
  float wb=wz(G.RO.z+70.);
  float4 bk=lerp(BKA,BKB,wb);float4 b2=lerp(BKA2,BKB2,wb);
- float tt=wb<.5?BKA.z:BKB.z;float rs=wb<.5?BKA2.x:BKB2.x;
+ // plugin: the style and ridge switch dither across the band (bay < wb) instead of switching at .5
+ bool bB=wb>=1.;if(wb>0.&&wb<1.)bB=bay(G.Q+float2(2.,1.))<wb;float tt=bB?BKB.z:BKA.z;float rs=bB?BKB2.x:BKA2.x;
  // near band: hills / far shore / closed forest, with a treeline on top
  float uh=ax*1.15+G.RO.x*.012+3.+G.RO.z*.0006;
  float eh=ey+G.RO.y*.004;
  float hf=b2.w;
  float hy=-.016+bk.y*(.62*n1(uh*3.1*hf)+.38*n1(uh*7.7*hf+2.));
  if(b2.z>.5){float m=n1(uh*2.4*hf);hy=-.016+bk.y*(smoothstep(.44,.5,m)*.8+.15*n1(uh*9.)+.05);}
- if(XTRA.w>.5&&ax>.07+(pathX(G.RO.z+60.)-G.RO.x)/60.){
+ bool sea=XTRA.w>=1.;if(XTRA.w>0.&&XTRA.w<1.)sea=bay(G.Q+float2(1.,3.))<XTRA.w;
+ if(sea&&ax>.07+(pathX(G.RO.z+60.)-G.RO.x)/60.){
   if(eh<0.){float d=-eh*G.F;col=ramp(G,R_WATER,.62+(d<1.5?.25:0.)+.1*(n1(ax*90.+floor(d)*7.+T*.4)-.5));
    if(dth(G,exp(-pow((ax-SUN.x)*5.,2.))*.8*(1.-SUN.z*.5),float2(1.,2.))&&frac(d*.5+n1(ax*40.+T))<.5)col=pal(R_WATER,5);
    if(dth(G,clamp((-.004-eh)/.03,0.,1.)*.6+WX.z*.5,float2(1.,0.)))col=pal(R_DIST,5);
@@ -1124,8 +1160,8 @@ float3 shadeGround(inout Ctx G,float3 p,float t){
  else v-=.12*gd*(1.-smoothstep(4.,12.,t));
  float pw=G.Pm5.x*(.55+.3*n1(p.z*.13));
  if(dx<pw*(1.+.25*(n2(g*2.)-.5))){r=R_DIRT;v=.45+.2*(n2(g*2.5)-.5)+.1*(hh(int(g.x*14.),int(g.y*14.))-.5)*lodF(14.,px);}
- if(G.Pm5.z>0.&&SEA.x>1.5&&SEA.x<2.5&&lodF(8.,px)>.3){uint s=hs2(int(floor(g.x*8.)),int(floor(g.y*8.)));
-  if(rk(s,0)<G.Pm5.z*.35){r=R_LEAF;v=.3+.6*rk(s,1);}}
+ if(G.Pm5.z>0.&&lodF(8.,px)>.3){uint s=hs2(int(floor(g.x*8.)),int(floor(g.y*8.)));float4 se=seaO(G,s);
+  if(se.x>1.5&&se.x<2.5&&rk(s,0)<G.Pm5.z*.35){r=R_LEAF;v=.3+.6*rk(s,1);}}
  float fld=G.Pm5.y*cm.y;
  if(fld>0.&&t>5.){
   float pt=smoothstep(.3,.75,n2(g*float2(.35,.25)))*fld*smoothstep(5.,9.,t);
@@ -1146,8 +1182,8 @@ float3 shadeGround(inout Ctx G,float3 p,float t){
   int vr=0;float vv=0.;
   if(G.Pm5.w>.3||G.Pm10.y>.5){if(wallVeg(G,p.z,p.y,px,vr,vv)){r=vr;v=vv;}}}
  if(G.Pm9.x>0.){float wl=Gz(p.z)*G.Pm3.w-.08;if(p.y-wl<.14){v-=.2;if(p.y-wl<.04&&dth(G,.5,float2(1.,0.)))v=.75;}}
- if(XTRA.z>.5&&lodF(6.,px)>.2){uint gs=hs2(int(floor(g.x*6.)),int(floor(g.y*6.))+55);if(rk(gs,0)<.02&&length(frac(g*6.)-.5)<.12)return pal(R_GLOW,4);}
- float snow=max(G.Pm4.w,SEA.y);
+ if(XTRA.z>0.&&lodF(6.,px)>.2){uint gs=hs2(int(floor(g.x*6.)),int(floor(g.y*6.))+55);if(glowO(G,gs)&&rk(gs,0)<.02&&length(frac(g*6.)-.5)<.12)return pal(R_GLOW,4);}
+ float snow=max(G.Pm4.w,seaL().y);
  if(snow>0.&&n2(g*.5)*.6+n2(g*2.1)*.4>1.-snow){r=R_SNOW;v=.62+.2*(n2(g*1.3)-.5)+.12*(hh(int(g.x*10.),int(g.y*10.))-.5)*lodF(10.,px);}
  return ramp(G,r,v);
 }

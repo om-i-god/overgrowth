@@ -656,8 +656,14 @@ void og_frame(const og_wstate *s, int w, int h, og_frame_uniforms *u, og_cam *ca
 	u->xtra[0] = (float)L(A->cf, B->cf);
 #undef L
 	u->xtra[1] = (float)fb;
-	u->xtra[2] = ((A->glow || B->glow) && tp.night > .5) ? 1.0f : 0.0f;
-	u->xtra[3] = ss(s->band0, s->band1, cam.z + 70) > .5 ? B->sea : A->sea;
+	/* plugin: the reference flips the glow on for both places of a band ((A || B) && night) and the sea
+	 * backdrop at the band's middle (camZ + 70); here both are weights the shader dissolves per object / per
+	 * pixel: the glow follows the band at camZ + 30, the sea the band at camZ + 70. Without a band (and at
+	 * the band's ends) they are the reference's 0 / 1. */
+	double gw = A->glow + (double)(B->glow - A->glow) * ss(s->band0, s->band1, cam.z + 30);
+	u->glow_w = (float)gw;
+	u->xtra[2] = (float)(gw * (tp.night > .5 ? 1 : 0));
+	u->xtra[3] = (float)(A->sea + ((double)B->sea - A->sea) * ss(s->band0, s->band1, cam.z + 70));
 	double snow_cover = (s->season == 3 ? .7 : 0) + (wx == 3 ? .35 : 0);
 	if (snow_cover > 1)
 		snow_cover = 1;
@@ -707,6 +713,7 @@ typedef struct pctx {
 	double cy, sy, F, w, h, hzp;
 	int n;
 	float (*pt)[4], (*pf)[4];
+	int *ids; /* NULL or each particle's spawn id */
 } pctx;
 
 static int proj(const pctx *c, double x, double y, double z, double o[3])
@@ -721,10 +728,13 @@ static int proj(const pctx *c, double x, double y, double z, double o[3])
 	o[2] = dz;
 	return 1;
 }
-static void push(pctx *c, double x, double y, double z, double type, double fr, double rm, double ri, double scl)
+static void push_id(pctx *c, int id, double x, double y, double z, double type, double fr, double rm, double ri,
+		    double scl)
 {
 	if (c->n >= OG_NPART) /* out.slice(0,40) */
 		return;
+	if (c->ids)
+		c->ids[c->n] = id;
 	float *t = c->pt[c->n], *f = c->pf[c->n];
 	t[0] = (float)x, t[1] = (float)y, t[2] = (float)z, t[3] = (float)type;
 	f[0] = (float)fr, f[1] = (float)rm, f[2] = (float)ri, f[3] = (float)scl;
@@ -734,11 +744,17 @@ static void push(pctx *c, double x, double y, double z, double type, double fr, 
 int og_particles(const og_wstate *st, const og_cam *cam, int w, int h, float F, float hzp, float pt[OG_NPART][4],
 		 float pf[OG_NPART][4])
 {
+	return og_particles_ids(st, cam, w, h, F, hzp, pt, pf, NULL);
+}
+
+int og_particles_ids(const og_wstate *st, const og_cam *cam, int w, int h, float F, float hzp, float pt[OG_NPART][4],
+		     float pf[OG_NPART][4], int ids[OG_NPART])
+{
 	float pa[OG_NPARAM][4], pb[OG_NPARAM][4];
 	og_world_params(st, pa, pb);
 	tblend_d tp;
 	time_blend(st->time, &tp);
-	pctx C = {cam, cos(cam->yaw), sin(cam->yaw), F, w, h, hzp, 0, pt, pf};
+	pctx C = {cam, cos(cam->yaw), sin(cam->yaw), F, w, h, hzp, 0, pt, pf, ids};
 	const double T = st->T;
 	double p[OG_NPARAM][4];
 	p_at(st, cam->z + 8, pa, pb, p);
@@ -761,7 +777,7 @@ int og_particles(const og_wstate *st, const og_cam *cam, int w, int h, float F, 
 					static const int frs[4] = {0, 1, 2, 1};
 					int fr = frs[(int)fmod(floor(T * 7 + k * 1.3), 4)];
 					int gull = p[9][0] > .5;
-					push(&C, sx, syy, 1e8, 0, fr, gull ? 20 : 23, gull ? 5 : 0, big ? scl : 1);
+					push_id(&C, f * 4 + k, sx, syy, 1e8, 0, fr, gull ? 20 : 23, gull ? 5 : 0, big ? scl : 1);
 				}
 			}
 		}
@@ -780,7 +796,7 @@ int og_particles(const og_wstate *st, const og_cam *cam, int w, int h, float F, 
 			double y = center_y(st, z, pa, pb) + .25 + .5 * hsh(m, k + 40) + .12 * sin(T * 2.3 + k) +
 				   .05 * sin(T * 9 + k);
 			if (proj(&C, x, y, z, pr) && pr[2] < 18 && C.n < lim)
-				push(&C, pr[0], pr[1], pr[2], 1, fmod(floor(T * 8 + k), 2), 0, 0, pr[2] < 4 ? 2 * scl : scl);
+				push_id(&C, 100 + k, pr[0], pr[1], pr[2], 1, fmod(floor(T * 8 + k), 2), 0, 0, pr[2] < 4 ? 2 * scl : scl);
 		}
 	}
 	/* fireflies */
@@ -795,7 +811,7 @@ int og_particles(const og_wstate *st, const og_cam *cam, int w, int h, float F, 
 			if (pulse < .35)
 				continue;
 			if (proj(&C, x, y, z, pr) && pr[2] < 22 && C.n < lim)
-				push(&C, pr[0], pr[1], pr[2], 2, pulse > .75 ? 1 : 0, 0, 0, scl);
+				push_id(&C, 200 + k, pr[0], pr[1], pr[2], 2, pulse > .75 ? 1 : 0, 0, 0, scl);
 		}
 	}
 	/* falling leaves / petals */
@@ -808,7 +824,7 @@ int og_particles(const og_wstate *st, const og_cam *cam, int w, int h, float F, 
 		 * ramp (poppy reds where poppies grow) and draw at 2x, or OG_PETAL_MAX_SCALE (3x) within 5 u: a
 		 * 6x3 px petal at 480x270, 24x12 at 1080p. The leaves of spring and autumn without
 		 * Petals are the reference's (below). */
-		for (int k = 0; k < 36; k++) {
+		for (int k = 0; k < OG_PETAL_COUNT; k++) {
 			double sp2 = 8, base = hsh(k, 4) * sp2;
 			double m = floor((cam->z + 1 - base) / sp2);
 			double z = base + (m + 1) * sp2;
@@ -825,7 +841,7 @@ int og_particles(const og_wstate *st, const og_cam *cam, int w, int h, float F, 
 				ri = 3 + floor(hsh(m, k) * 2);
 			}
 			if (proj(&C, x, y, z, pr) && pr[2] < 13)
-				push(&C, pr[0], pr[1], pr[2], 3, fmod(floor(T * 3 + k), 3), rm, ri,
+				push_id(&C, 300 + k, pr[0], pr[1], pr[2], 3, fmod(floor(T * 3 + k), 3), rm, ri,
 				     (pr[2] < 5 ? OG_PETAL_MAX_SCALE : 2) * scl);
 		}
 	} else if (autumn || spring) {
@@ -843,7 +859,8 @@ int og_particles(const og_wstate *st, const og_cam *cam, int w, int h, float F, 
 				ri = 3 + floor(hsh(m, k) * 3);
 			}
 			if (proj(&C, x, y, z, pr) && pr[2] < 20)
-				push(&C, pr[0], pr[1], pr[2], 3, fmod(floor(T * 3 + k), 3), rm, ri, pr[2] < 4 ? 2 * scl : scl);
+				push_id(&C, 400 + k, pr[0], pr[1], pr[2], 3, fmod(floor(T * 3 + k), 3), rm, ri,
+					pr[2] < 4 ? 2 * scl : scl);
 		}
 	}
 	return C.n;
@@ -1047,6 +1064,13 @@ int og_particles_crossfade(const float opt[OG_NPART][4], const float opf[OG_NPAR
 			   const float npt[OG_NPART][4], const float npf[OG_NPART][4], int nn, float w,
 			   float pt[OG_NPART][4], float pf[OG_NPART][4])
 {
+	return og_particles_crossfade_ids(opt, opf, NULL, no, npt, npf, NULL, nn, w, pt, pf);
+}
+
+int og_particles_crossfade_ids(const float opt[OG_NPART][4], const float opf[OG_NPART][4], const int oid[OG_NPART],
+			       int no, const float npt[OG_NPART][4], const float npf[OG_NPART][4],
+			       const int nid[OG_NPART], int nn, float w, float pt[OG_NPART][4], float pf[OG_NPART][4])
+{
 	if (!(w >= 0.0f))
 		w = 0.0f;
 	if (w > 1.0f)
@@ -1064,13 +1088,13 @@ int og_particles_crossfade(const float opt[OG_NPART][4], const float opf[OG_NPAR
 			}
 	int n = 0;
 	for (int i = 0; i < no && n < OG_NPART; i++)
-		if (shared_o[i] || xf_key(i) >= w) {
+		if (shared_o[i] || xf_key(oid ? oid[i] : i) >= w) {
 			memcpy(pt[n], opt[i], sizeof(float) * 4);
 			memcpy(pf[n], opf[i], sizeof(float) * 4);
 			n++;
 		}
 	for (int j = 0; j < nn && n < OG_NPART; j++)
-		if (!shared_n[j] && xf_key(j) < w) {
+		if (!shared_n[j] && xf_key(nid ? nid[j] : j) < w) {
 			memcpy(pt[n], npt[j], sizeof(float) * 4);
 			memcpy(pf[n], npf[j], sizeof(float) * 4);
 			n++;

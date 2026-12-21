@@ -3,8 +3,11 @@
  * centerY, camera, timeBlend, grader, seasonGrass, seasonGround, buildPalette, hsh, particles, scheduleNext,
  * journeyTick. Plain C, no OBS; checked against values dumped from the mockup (tests/fixtures/reference.json).
  *
- * Doubles where the show needs them: camZ, the band and T stay double (show runs reach camZ ~1e5 and
- * T ~6e4 s, where float steps would stutter); og_cam.z is double for the same reason. */
+ * Doubles on the CPU: camZ, the band and T stay double, so the camera, the band and the particles (all
+ * computed here) keep full precision on long runs (camZ ~1e5, T ~6e4 s). The GPU gets them as floats
+ * (CAM.z, T, BAND), as the reference does; the far_z host case checks that the picture at camZ 1e5 steps as
+ * smoothly as at 300. camZ is never re-based: the world is a function of absolute z, so a re-base would
+ * change the landscape. */
 #pragma once
 
 #define OG_NPLACES 18
@@ -95,7 +98,8 @@ void og_palette(const og_wstate *s, const og_cam *c, float out[OG_NRAMPS * OG_RA
 typedef struct og_frame_uniforms {
 	float sun[4];   /* az, el, night, cov */
 	float cld[4];   /* cloud styles */
-	float xtra[4];  /* canopy fog, fog bank, glow, sea */
+	float xtra[4];  /* canopy fog, fog bank, glow (0..1), sea (0..1) */
+	float glow_w;   /* the glow weight of the places at the camera (xtra[2] = glow_w x night) */
 	float sea[4];   /* season, snow cover, winter, spring */
 	float wx[4];    /* rain, snow, mist, petals */
 	float fog[2];
@@ -119,20 +123,31 @@ static inline int og_particle_scl(int h)
 /* the Petals weather keeps this many of the OG_NPART slots for petals (butterflies and fireflies stop
  * short of them) */
 #define OG_PETAL_RESERVE 24
+#define OG_PETAL_COUNT 36 /* the Petals weather's petals (og_particles' loop) */
+/* static assert (portable C): the petal reserve fits the petals and the particle cap */
+typedef char og_petal_reserve_fits[(OG_PETAL_RESERVE <= OG_PETAL_COUNT && OG_PETAL_RESERVE <= OG_NPART) ? 1 : -1];
 
 /* particles: pt = [x, y, z, type], pf = [frame, ramp, ramp index, scale]; returns the count (<= 40).
  * F = h * 0.9, hzp = og_frame's hz_px. */
 int og_particles(const og_wstate *s, const og_cam *c, int w, int h, float F, float hzp, float pt[OG_NPART][4],
 		 float pf[OG_NPART][4]);
+/* the same, with each particle's spawn id (stable while it lives: its group and loop index) */
+int og_particles_ids(const og_wstate *s, const og_cam *c, int w, int h, float F, float hzp, float pt[OG_NPART][4],
+		     float pf[OG_NPART][4], int ids[OG_NPART]);
 
 /* a particle cross-fade (the plugin's glides; ptTex has no alpha): of the old set a share 1 - w is kept, of the
- * new set a share w, picked per index by a fixed golden-ratio sequence so each particle leaves or arrives once
+ * new set a share w, picked per index (or id) by a fixed golden-ratio sequence so each particle leaves or arrives once
  * as w rises (old ones out, new ones in, never all at once). A particle identical in both sets is shared and
  * always kept once. Old first, then new; at most OG_NPART. w is clamped to 0..1: 0 = the old set exactly,
  * 1 = the new set exactly. Returns the count. */
 int og_particles_crossfade(const float opt[OG_NPART][4], const float opf[OG_NPART][4], int no,
 			   const float npt[OG_NPART][4], const float npf[OG_NPART][4], int nn, float w,
 			   float pt[OG_NPART][4], float pf[OG_NPART][4]);
+/* the same, keyed on spawn ids (og_particles_ids) instead of the array index, so a particle that enters or
+ * leaves earlier in the list never re-keys (and pops) the ones after it. NULL ids = the index. */
+int og_particles_crossfade_ids(const float opt[OG_NPART][4], const float opf[OG_NPART][4], const int oid[OG_NPART],
+			       int no, const float npt[OG_NPART][4], const float npf[OG_NPART][4],
+			       const int nid[OG_NPART], int nn, float w, float pt[OG_NPART][4], float pf[OG_NPART][4]);
 
 /* Journey (journeyTick / setJourney / scheduleNext with a seeded xorshift for Math.random), and the
  * deferred band state machine for every place change. og_journey_tick must run every frame (after camZ
