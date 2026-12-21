@@ -235,6 +235,30 @@ static double frame_diff(const frame *a, const frame *b)
 	return (double)d / ((double)n * 255.0);
 }
 
+/* the worst tile: the frame split into an 8 x 8 grid, the largest per-tile mean absolute difference (0..1).
+ * A local one-frame jump (a few trees turning bare at once) shows here when the whole-frame mean hides it. */
+#define TILES 8
+static double tile_max_diff(const frame *a, const frame *b)
+{
+	if (!a->rgb || !b->rgb || a->w != b->w || a->h != b->h)
+		return -1.0;
+	double worst = 0;
+	for (int ty = 0; ty < TILES; ty++)
+		for (int tx = 0; tx < TILES; tx++) {
+			int x0 = a->w * tx / TILES, x1 = a->w * (tx + 1) / TILES;
+			int y0 = a->h * ty / TILES, y1 = a->h * (ty + 1) / TILES;
+			long long d = 0;
+			for (int y = y0; y < y1; y++) {
+				const uint8_t *pa = a->rgb + ((size_t)y * a->w + x0) * 3, *pb = b->rgb + ((size_t)y * b->w + x0) * 3;
+				for (int i = 0; i < (x1 - x0) * 3; i++)
+					d += abs((int)pa[i] - (int)pb[i]);
+			}
+			double m = (double)d / ((double)(x1 - x0) * (y1 - y0) * 3 * 255.0);
+			worst = m > worst ? m : worst;
+		}
+	return worst;
+}
+
 /* ------------------------------------------------------------------------------------------ ticks */
 
 /* The tick gate: OBS's video thread parks in a tick callback (called before it ticks the sources) until
@@ -312,6 +336,7 @@ static obs_source_t *make_source(const char *name, const char *place, obs_data_t
 {
 	obs_data_t *st = obs_data_create();
 	obs_data_set_string(st, "audio_source", ""); /* no audio unless a case feeds it */
+	obs_data_set_string(st, "resolution", "720p"); /* the harness canvas (the default is 1080p; `resize`) */
 	obs_data_set_string(st, "place", place);
 	if (extra)
 		obs_data_apply(st, extra);
@@ -724,6 +749,8 @@ typedef struct track {
 	frame prev;
 	double maxd;
 	int nmax;
+	double maxt; /* the worst tile (tile_max_diff) over the counted frames */
+	int ntmax;
 	int on; /* diffs count (from the change on) */
 } track;
 
@@ -745,6 +772,11 @@ static double track_frame(track *t, int n)
 		if (d > t->maxd) {
 			t->maxd = d;
 			t->nmax = n;
+		}
+		double dt = tile_max_diff(&t->prev, &f);
+		if (dt > t->maxt) {
+			t->maxt = dt;
+			t->ntmax = n;
 		}
 	}
 	frame_free(&t->prev);
@@ -842,6 +874,13 @@ static void case_growin(void)
 		FAILF(c, "after the band: place %d band %d (want %d, no band)", st.place, st.band_active, B);
 	if (!(t[0].maxd <= lim))
 		FAILF(c, "consecutive-frame diff %.4f at frame %d > %.4f", t[0].maxd, t[0].nmax, lim);
+	{
+		double lt = STEP_FACTOR * fmax(t[1].maxt, t[2].maxt);
+		printf("  worst 8x8 tile step %.4f at frame %d vs limit %.4f (%.2f x max(dunes %.4f, poppy %.4f))\n", t[0].maxt,
+		       t[0].ntmax, lt, STEP_FACTOR, t[1].maxt, t[2].maxt);
+		if (!(t[0].maxt <= lt))
+			FAILF(c, "worst tile step %.4f at frame %d > %.4f", t[0].maxt, t[0].ntmax, lt);
+	}
 	printf("PASS %s\n", c);
 out:
 	for (int k = 0; k < 3; k++)
@@ -975,6 +1014,178 @@ static void case_drift(void)
 out:
 	for (int k = 0; k <= OG_NTIMES; k++)
 		track_free(&t[k]);
+}
+
+/* jumps: per 8 x 8 tile of a pinned view (og_view t every frame: the camera and the clock T stand still, the
+ * glides and Drift run on), the path length L = the sum of the tile's frame-to-frame steps and S = its
+ * largest single step. share = max over tiles with L >= JUMP_MIN_PATH of S / L: a smooth change spreads over
+ * many frames (share ~ 1 / frames), a one-frame flip puts most of a tile's change in one frame. */
+#define JUMP_MIN_PATH 0.02
+#define JUMP_SHARE 0.2
+typedef struct jumps {
+	frame prev;
+	double L[TILES * TILES], S[TILES * TILES];
+	int nS[TILES * TILES];
+} jumps;
+
+static void jumps_frame(jumps *j, frame f, int n)
+{
+	if (j->prev.rgb && f.rgb)
+		for (int ty = 0; ty < TILES; ty++)
+			for (int tx = 0; tx < TILES; tx++) {
+				int x0 = f.w * tx / TILES, x1 = f.w * (tx + 1) / TILES, y0 = f.h * ty / TILES, y1 = f.h * (ty + 1) / TILES;
+				long long d = 0;
+				for (int y = y0; y < y1; y++) {
+					const uint8_t *pa = j->prev.rgb + ((size_t)y * f.w + x0) * 3, *pb = f.rgb + ((size_t)y * f.w + x0) * 3;
+					for (int i = 0; i < (x1 - x0) * 3; i++)
+						d += abs((int)pa[i] - (int)pb[i]);
+				}
+				double m = (double)d / ((double)(x1 - x0) * (y1 - y0) * 3 * 255.0);
+				int k = ty * TILES + tx;
+				j->L[k] += m;
+				if (m > j->S[k]) {
+					j->S[k] = m;
+					j->nS[k] = n;
+				}
+			}
+	frame_free(&j->prev);
+	j->prev = f;
+}
+
+/* the worst share, its tile's step / path and frame */
+static double jumps_share(const jumps *j, double *step, double *path, int *at)
+{
+	double w = 0;
+	*step = *path = 0;
+	*at = -1;
+	for (int k = 0; k < TILES * TILES; k++)
+		if (j->L[k] >= JUMP_MIN_PATH && j->S[k] / j->L[k] > w) {
+			w = j->S[k] / j->L[k];
+			*step = j->S[k];
+			*path = j->L[k];
+			*at = j->nS[k];
+		}
+	return w;
+}
+
+/* glide: old_growth / mushroom / cypress (day, summer, clear) at 1/60 s, pinned at t = 10, get one setting
+ * change each: season summer -> winter, weather clear -> snow, time day -> night. Over the glide (3 s) and
+ * a second after, no tile's largest one-frame step is over JUMP_SHARE of its path (see jumps): the crowns
+ * turn bare, the snow settles and the glow comes on object by object, never in one frame. */
+static void case_glide(void)
+{
+	const char *c = "glide";
+	static const int PL[3] = {0, 17, 3};
+	static const char *KEY[3] = {"season", "weather", "time"};
+	static const char *TO[3] = {"winter", "snow", "night"};
+	int bad = 0;
+	char why[1024] = "";
+	for (int pi = 0; pi < 3; pi++)
+		for (int ki = 0; ki < 3; ki++) {
+			obs_source_t *s = make_source("og_glide", place_id(PL[pi]), NULL);
+			static jumps j;
+			memset(&j, 0, sizeof(j));
+			for (int n = 1; n <= 20; n++) {
+				view(s, "{\"t\":10}");
+				frame f = step(s, n == 20, NULL);
+				if (n == 20)
+					jumps_frame(&j, f, 0);
+				else
+					frame_free(&f);
+			}
+			set_str(s, KEY[ki], TO[ki]);
+			int snap = getenv("OG_JUMP_SNAP") ? atoi(getenv("OG_JUMP_SNAP")) : -1; /* writes frames snap-1, snap */
+			for (int n = 1; n <= 240; n++) {
+				view(s, "{\"t\":10}");
+				frame f = step(s, 1, NULL);
+				if (n == snap || n == snap - 1) {
+					char nm[96];
+					snprintf(nm, sizeof(nm), "jump_%s_%s_%d", place_id(PL[pi]), KEY[ki], n);
+					write_ppm(&f, nm);
+				}
+				jumps_frame(&j, f, n);
+			}
+			double st, pa;
+			int at;
+			double sh = jumps_share(&j, &st, &pa, &at);
+			int ok = sh <= JUMP_SHARE;
+			printf("  %-10s %-7s -> %-6s worst share %.3f (tile step %.4f of path %.4f, frame %3d; limit %.2f)  %s\n",
+			       place_id(PL[pi]), KEY[ki], TO[ki], sh, st, pa, at, JUMP_SHARE, ok ? "ok" : "OVER");
+			if (!ok) {
+				bad++;
+				size_t l = strlen(why);
+				snprintf(why + l, sizeof(why) - l, "%s%s %s->%s", bad > 1 ? "; " : "", place_id(PL[pi]), KEY[ki],
+					 TO[ki]);
+			}
+			frame_free(&j.prev);
+			obs_source_release(s);
+		}
+	if (bad)
+		FAILF(c, "%d of 9 glides jump: %s", bad, why);
+	printf("PASS %s\n", c);
+out:
+	return;
+}
+
+/* drift_rt: Drift at real speed (1/60 s), pinned at t = 10, through the dusk -> night (3.5) and night -> dawn
+ * (4.5) midpoints, where the reference switches the sun/moon azimuth, the halo and the night flag: 7 s from
+ * 0.05 before each midpoint, on mushroom (glow) and dunes (open sky). No tile's largest one-frame step over
+ * JUMP_SHARE of its path (see jumps). */
+static void case_drift_rt(void)
+{
+	const char *c = "drift_rt";
+	static const int PL[2] = {17, 13};
+	static const double AT[2] = {3.5, 4.5};
+	int bad = 0;
+	char why[512] = "";
+	for (int pi = 0; pi < 2; pi++)
+		for (int ai = 0; ai < 2; ai++) {
+			obs_data_t *x = obs_data_create();
+			obs_data_set_string(x, "time", "drift");
+			obs_source_t *s = make_source("og_drt", place_id(PL[pi]), x);
+			obs_data_release(x);
+			view(s, "{\"time\":%.4f,\"t\":10}", AT[ai] - 0.05);
+			static jumps j;
+			memset(&j, 0, sizeof(j));
+			for (int n = 1; n <= 20; n++) {
+				view(s, "{\"t\":10}");
+				frame f = step(s, n == 20, NULL);
+				if (n == 20)
+					jumps_frame(&j, f, 0);
+				else
+					frame_free(&f);
+			}
+			int snap = getenv("OG_JUMP_SNAP") ? atoi(getenv("OG_JUMP_SNAP")) : -1; /* writes frames snap-1, snap */
+			for (int n = 1; n <= 420; n++) {
+				view(s, "{\"t\":10}");
+				frame f = step(s, 1, NULL);
+				if (n == snap || n == snap - 1) {
+					char nm[96];
+					snprintf(nm, sizeof(nm), "jump_%s_%.1f_%d", place_id(PL[pi]), AT[ai], n);
+					write_ppm(&f, nm);
+				}
+				jumps_frame(&j, f, n);
+			}
+			double tm = get_state(s).time;
+			double st, pa;
+			int at;
+			double sh = jumps_share(&j, &st, &pa, &at);
+			int ok = sh <= JUMP_SHARE && tm > AT[ai] + 0.01; /* crossed the midpoint */
+			printf("  %-9s through %.1f (now %.3f): worst share %.3f (tile step %.4f of path %.4f, frame %3d; limit "
+			       "%.2f)  %s\n", place_id(PL[pi]), AT[ai], tm, sh, st, pa, at, JUMP_SHARE, ok ? "ok" : "OVER");
+			if (!ok) {
+				bad++;
+				size_t l = strlen(why);
+				snprintf(why + l, sizeof(why) - l, "%s%s at %.1f", bad > 1 ? "; " : "", place_id(PL[pi]), AT[ai]);
+			}
+			frame_free(&j.prev);
+			obs_source_release(s);
+		}
+	if (bad)
+		FAILF(c, "%d of 4 jump: %s", bad, why);
+	printf("PASS %s\n", c);
+out:
+	return;
 }
 
 /* far_z: the same place at camZ 300 and camZ 1e5 (og_view t, the clock running): both frames in the luma and
@@ -1136,8 +1347,16 @@ static void case_migrate(void)
 			bad++;
 		obs_data_release(st);
 	}
-	/* a user place is never overwritten */
+	/* v0.1's transition and detail keys are erased */
 	obs_data_t *st = obs_data_create();
+	obs_data_set_int(st, "transition", 4);
+	obs_data_set_string(st, "detail", "half");
+	og_migrate(st);
+	if (obs_data_has_user_value(st, "transition") || obs_data_has_user_value(st, "detail"))
+		bad++;
+	obs_data_release(st);
+	/* a user place is never overwritten */
+	st = obs_data_create();
 	obs_data_set_string(st, "place", "alpine");
 	obs_data_set_string(st, "look", "tide");
 	obs_data_set_int(st, "autocycle_min", 5);
@@ -1285,6 +1504,8 @@ static void case_compile(void)
 		const char *list = getenv("OG_PIXEL_STATES");
 		if (list && list[0] == '@') {
 			FILE *sf = fopen(list + 1, "rb");
+			if (!sf)
+				snprintf(why, sizeof(why), "OG_PIXEL_STATES: cannot read %s", list + 1);
 			size_t n = sf ? fread(sbuf, 1, sizeof(sbuf) - 1, sf) : 0;
 			if (sf)
 				fclose(sf);
@@ -1369,12 +1590,18 @@ static void case_compile(void)
 }
 
 
-/* resize: 1080p takes effect within two frames and draws a healthy frame at 1920x1080; each Pixel setting
+/* resize: the defaults are 1080p and Pixel 480; 1080p takes effect within two frames and draws a healthy frame at 1920x1080; each Pixel setting
  * (320 / 640 / 480) renders at its size inside (og_state iw x ih) with a healthy first frame, no NaN/Inf */
 static void case_resize(void)
 {
 	const char *c = "resize";
+	obs_data_t *dd = obs_get_source_defaults("overgrowth_source");
+	int def1080 = dd && !strcmp(obs_data_get_string(dd, "resolution"), "1080p") &&
+		      !strcmp(obs_data_get_string(dd, "pixel"), "480");
+	obs_data_release(dd);
 	obs_source_t *s = make_source("og_resize", "gully", NULL);
+	if (!def1080)
+		FAILF(c, "defaults: want Resolution 1080p and Pixel 480 (an integer 4x)");
 	frame f = run_frames(s, 120);
 	frame_free(&f);
 	compile_failed = 0;
@@ -1756,6 +1983,11 @@ static const char *state_list(const char *name)
 		return NULL;
 	if (list[0] == '@') {
 		FILE *sf = fopen(list + 1, "rb");
+		if (!sf) {
+			printf("FAIL %s: cannot read %s\n", name, list + 1);
+			fails++;
+			return NULL;
+		}
 		size_t n = sf ? fread(sbuf, 1, sizeof(sbuf) - 1, sf) : 0;
 		if (sf)
 			fclose(sf);
@@ -2051,6 +2283,8 @@ int main(int argc, char **argv)
 		     {"growin", case_growin},
 		     {"place_spam", case_place_spam},
 		     {"drift", case_drift},
+		     {"glide", case_glide},
+		     {"drift_rt", case_drift_rt},
 		     {"far_z", case_far_z},
 		     {"silent", case_silent},
 		     {"audio", case_audio},
