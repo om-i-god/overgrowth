@@ -799,46 +799,102 @@ bool grass(inout Ctx G,float wx,float wy,float ly,float zw,int zi,int lv,float p
 }
 
 // ---------- marching ----------
-bool objects(inout Ctx G,float wx,float wy,float ly,float zw,int zi,int lv,float px,float dz,float4 cm,float wat){
+// objects() without its trees()/redwoods() tail, which march() calls itself (trees() is shared with the
+// water reflection). 1 = hit, 2 = go on to trees() and redwoods() (lv 2, past the distance dither, under()
+// missed), 0 = miss.
+int objectsPre(inout Ctx G,float wx,float wy,float ly,float zw,int zi,int lv,float px,float dz,float4 cm,float wat){
  if(ly<1.5&&wat<.5){
   G.GY=wy-ly;
-  if(flowers(G,wx,wy,ly,zw,zi,lv,px,dz,cm))return true;
-  if(grass(G,wx,wy,ly,zw,zi,lv,px,dz,cm))return true;
+  if(flowers(G,wx,wy,ly,zw,zi,lv,px,dz,cm))return 1;
+  if(grass(G,wx,wy,ly,zw,zi,lv,px,dz,cm))return 1;
  }
- if(lv>0&&ly<3.2){if(sunflowers(G,wx,wy,zw,zi,lv,px,dz))return true;}
+ if(lv>0&&ly<3.2){if(sunflowers(G,wx,wy,zw,zi,lv,px,dz))return 1;}
  if(lv==2){
   float al=1.-smoothstep(DMAX-10.,DMAX,dz);
-  if(!dth(G,al,float2(2.,1.)))return false;
-  if(ly<1.4+1.5*step(.01,G.Pm8.y+G.Pm8.z)){if(under(G,wx,wy,zw,zi,px,cm.x))return true;}
-  if(trees(G,wx,wy,zw,zi,px,cm.x))return true;
-  if(redwoods(G,wx,wy,zw,zi,px,cm.x))return true;
+  if(!dth(G,al,float2(2.,1.)))return 0;
+  if(ly<1.4+1.5*step(.01,G.Pm8.y+G.Pm8.z)){if(under(G,wx,wy,zw,zi,px,cm.x))return 1;}
+  return 2;
  }
- return false;
+ return 0;
 }
 void groundHit(inout Ctx G,float a,float b){
  float wat=0.;
  for(int i=0;i<5*int(ONE);i++){float m=.5*(a+b);float3 p=G.RO+G.RD*m;float g=terr(G,p.x,p.z,wat);if(p.y<g)b=m;else a=m;}
  G.HT=b;G.HP=G.RO+G.RD*b;terr(G,G.HP.x,G.HP.z,wat);G.KIND=wat>.5?3:2;
 }
-void march(inout Ctx G){
+// the water reflection: shadeWater's reflected ray and its reflMarch() result
+struct Wt {
+	float3 rd;   // reflected ray
+	float3 rc;   // what reflMarch hit (hit = 1)
+	int hit;
+	int ice;
+	float still;
+};
+// march() and reflMarch() in one loop, so trees() is emitted once: pass 0 is the reference's march() (68
+// steps); when it ends on water, the start of shadeWater (params, reflected ray) runs and pass 1 is its
+// reflMarch() (10 steps) from the hit point. Each pass counts its own steps exactly as its loop did.
+void march(inout Ctx G,inout Wt W){
  int zi=int(floor(G.RO.z/S0))+1;
  int st=1;float tp=.02;
- for(int k=0;k<68*int(ONE);k++){
-  float zw=float(zi)*S0;float dz=zw-G.RO.z;
-  if(st==1&&dz>D1){st=2;zi=(zi+1)/2*2;continue;}
-  if(st==2&&dz>D2){st=4;zi=(zi+3)/4*4;continue;}
-  if(dz>DMAX)break;
-  float t=dz/G.RD.z;
-  float wx=G.RO.x+G.RD.x*t,wy=G.RO.y+G.RD.y*t;
+ int pass=0;int kk=0;float3 ro=float3(0.,0.,0.);
+ for(int k=0;k<80*int(ONE);k++){
+  float zw=0.,t=0.,wx=0.,wy=0.,dz=0.;
+  if(pass==0){
+   if(kk>=68)break;
+   kk++;
+   zw=float(zi)*S0;dz=zw-G.RO.z;
+   if(st==1&&dz>D1){st=2;zi=(zi+1)/2*2;continue;}
+   if(st==2&&dz>D2){st=4;zi=(zi+3)/4*4;continue;}
+   if(dz>DMAX)break;
+   t=dz/G.RD.z;
+   wx=G.RO.x+G.RD.x*t;wy=G.RO.y+G.RD.y*t;
+  }else{
+   if(kk>=10)break;
+   kk++;
+   zw=float(zi)*S0;t=(zw-ro.z)/W.rd.z;float3 p=ro+W.rd*t;
+   wx=p.x;wy=p.y;
+  }
   params(G,zw);
-  float wat=0.;float gy=terr(G,wx,zw,wat);G.GS=G.TS;
-  if(wy<gy){groundHit(G,tp,t);return;}
-  float ly=wy-gy;
-  if(G.RD.y>0.&&ly>11.+40.*G.Pm7.z)break;
-  float px=t/G.F;
-  int lv=(zi%4==0)?2:(zi%2==0)?1:0;
-  if(objects(G,wx,wy,ly,zw,zi,lv,px,dz,comp(G,zw),wat)){G.HT=t;G.KIND=1;G.HP=float3(wx,wy,zw);return;}
-  tp=t;zi+=st;
+  float wat=0.;float gy=terr(G,wx,zw,wat);
+  bool tryT=false;float px=0.,tpx=0.,cmx=0.;
+  if(pass==0){
+   G.GS=G.TS;
+   if(wy<gy){
+    groundHit(G,tp,t);
+    if(G.KIND!=3)break;
+    // shadeWater's start, then its reflMarch
+    float3 p=G.HP;
+    params(G,p.z);
+    W.ice=G.Pm4.w>.5?1:0;
+    W.rd=G.RD;W.rd.y=-W.rd.y;
+    W.still=G.Pm10.w;
+    if(W.ice==0)W.rd.x+=(n2(float2(p.z*2.3+T*.6,G.Q.y*.37))-.5)*.05*W.rd.z*(1.-.85*W.still);
+    ro=float3(p.x,p.y+.001,p.z);
+    zi=(int(floor(ro.z/S0))/4+1)*4;
+    pass=1;kk=0;
+    continue;
+   }
+   float ly=wy-gy;
+   if(G.RD.y>0.&&ly>11.+40.*G.Pm7.z)break;
+   px=t/G.F;
+   int lv=(zi%4==0)?2:(zi%2==0)?1:0;
+   float4 cm=comp(G,zw);
+   int o=objectsPre(G,wx,wy,ly,zw,zi,lv,px,dz,cm,wat);
+   if(o==1){G.HT=t;G.KIND=1;G.HP=float3(wx,wy,zw);break;}
+   tryT=o==2;tpx=px;cmx=cm.x;
+  }else{
+   if(wy<gy){W.rc=ramp(G,R_GA,.3);W.hit=1;break;}
+   if(wy-gy>9.)break;
+   tryT=true;tpx=(t+G.HT)/G.F;cmx=comp(G,zw).x;
+  }
+  if(tryT){
+   if(trees(G,wx,wy,zw,zi,tpx,cmx)){
+    if(pass==0){G.HT=t;G.KIND=1;G.HP=float3(wx,wy,zw);}
+    else{W.rc=ramp(G,G.M,G.SH);W.hit=1;}
+    break;}
+   if(pass==0){if(redwoods(G,wx,wy,zw,zi,px,cmx)){G.HT=t;G.KIND=1;G.HP=float3(wx,wy,zw);break;}}
+  }
+  if(pass==0){tp=t;zi+=st;}else zi+=4;
  }
 }
 
@@ -1028,32 +1084,9 @@ float3 shadeGround(inout Ctx G,float3 p,float t){
  if(snow>0.&&n2(g*.5)*.6+n2(g*2.1)*.4>1.-snow){r=R_SNOW;v=.62+.2*(n2(g*1.3)-.5)+.12*(hh(int(g.x*10.),int(g.y*10.))-.5)*lodF(10.,px);}
  return ramp(G,r,v);
 }
-bool reflMarch(inout Ctx G,float3 ro,float3 rd,out float3 col){
- col=float3(0.,0.,0.);
- int zi=(int(floor(ro.z/S0))/4+1)*4;
- for(int k=0;k<10*int(ONE);k++){
-  float zw=float(zi)*S0;float t=(zw-ro.z)/rd.z;float3 p=ro+rd*t;
-  params(G,zw);
-  float wat=0.;float gy=terr(G,p.x,zw,wat);
-  if(p.y<gy){col=ramp(G,R_GA,.3);return true;}
-  if(p.y-gy>9.)break;
-  if(trees(G,p.x,p.y,zw,zi,(t+G.HT)/G.F,comp(G,zw).x)){col=ramp(G,G.M,G.SH);return true;}
-  zi+=4;
- }
- return false;
-}
-// shadeWater, split around its backdrop()/skyCol() call so main() makes that call once for the sky and the
-// reflection. waterA: the reflected ray and the reflection march (true: rc = what it hit). Pm is left as
-// reflMarch's last params() call left it, as in the reference (waterB reads Pm9 after the march).
-bool waterA(inout Ctx G,float3 p,float t,out float3 rd,out float3 rc,out bool ice,out float still){
- params(G,p.z);
- ice=G.Pm4.w>.5;
- rd=G.RD;rd.y=-rd.y;
- still=G.Pm10.w;
- if(!ice)rd.x+=(n2(float2(p.z*2.3+T*.6,G.Q.y*.37))-.5)*.05*rd.z*(1.-.85*still);
- return reflMarch(G,float3(p.x,p.y+.001,p.z),rd,rc);
-}
-// waterB: the rest of shadeWater, with rc = the reflection march's hit, or else backdrop/skyCol of rd
+// waterB: shadeWater after its reflection (march() pass 1 ran its start and reflMarch; main() its
+// backdrop/skyCol on a miss), with rc = that colour. Pm is as reflMarch's last params() left it, as in the
+// reference.
 float3 waterB(inout Ctx G,float3 p,float t,float3 rc,bool ice,float still){
  float px=t/G.F;
  float3 sh=pal(R_SKY,3);
@@ -1150,17 +1183,18 @@ float4 PSDraw(VertData v_in) : TARGET
  G.Pm0=float4(0.,0.,0.,0.);G.Pm1=G.Pm0;G.Pm2=G.Pm0;G.Pm3=G.Pm0;G.Pm4=G.Pm0;G.Pm5=G.Pm0;
  G.Pm6=G.Pm0;G.Pm7=G.Pm0;G.Pm8=G.Pm0;G.Pm9=G.Pm0;G.Pm10=G.Pm0;
  G.Wb=0.;G.GY=0.;G.GS=0.;G.TS=0.;
- march(G);
+ Wt W;W.rd=float3(0.,0.,0.);W.rc=W.rd;W.hit=0;W.ice=0;W.still=0.;
+ march(G,W);
  float3 col=float3(0.,0.,0.);
  // one backdrop()/skyCol() call for the sky (KIND 0) and the water reflection's miss (KIND 3)
  bool needSky=G.KIND==0;float3 srd=G.RD;
- float3 rc=float3(0.,0.,0.);bool ice=false;float still=0.;
+ float3 rc=W.rc;
  if(G.KIND==1)col=ramp(G,G.M,G.SH);
  else if(G.KIND==2)col=shadeGround(G,G.HP,G.HT);
- else if(G.KIND==3){if(!waterA(G,G.HP,G.HT,srd,rc,ice,still))needSky=true;}
+ else if(G.KIND==3){srd=W.rd;needSky=W.hit==0;}
  if(needSky){float3 sc=float3(0.,0.,0.);if(!backdrop(G,srd,sc))sc=skyCol(G,srd);
   if(G.KIND==0)col=sc;else rc=sc;}
- if(G.KIND==3)col=waterB(G,G.HP,G.HT,rc,ice,still);
+ if(G.KIND==3)col=waterB(G,G.HP,G.HT,rc,W.ice==1,W.still);
  float ax=atan2(G.RD.x,G.RD.z),ey=G.RD.y/length(G.RD.xz);
  float2 sdv=float2(ax-SUN.x,ey-SUN.y);
  float sp=exp(-dot(sdv,sdv)*9.)*(1.-SUN.z*.6);
