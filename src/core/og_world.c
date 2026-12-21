@@ -803,10 +803,10 @@ int og_particles(const og_wstate *st, const og_cam *cam, int w, int h, float F, 
 	if (st->weather == 4) {
 		/* the Petals weather: the plugin's one deliberate change from the reference, where its 14 petals
 		 * (up to 16 u ahead, falling from 6.5 u up) touch ~0.01 % of the frame. Here 36 petals drift
-		 * within 13 u and about 3.5 u either side of the path, tumble (the three sprite frames) and sway
+		 * within 9 u and about 3.5 u either side of the path, tumble (the three sprite frames) and sway
 		 * in the wind as they fall past eye height into the grass, take the bright pinks of the blossom
-		 * ramp (poppy reds where poppies grow) and draw at 2x within 13 u and OG_PETAL_MAX_SCALE (3x)
-		 * within 5 u: a 6x3 px petal at 480x270, 24x12 at 1080p. The leaves of spring and autumn without
+		 * ramp (poppy reds where poppies grow) and draw at 2x, or OG_PETAL_MAX_SCALE (3x) within 5 u: a
+		 * 6x3 px petal at 480x270, 24x12 at 1080p. The leaves of spring and autumn without
 		 * Petals are the reference's (below). */
 		for (int k = 0; k < 36; k++) {
 			double sp2 = 8, base = hsh(k, 4) * sp2;
