@@ -1,0 +1,570 @@
+/* og_world tests: the C port against values dumped from the mockup (tools/dump_reference.mjs ->
+ * tests/fixtures/reference.json) — path, centerY, camera, palette, timeBlend, particles and draw()'s
+ * uniforms — plus ids, the deferred band state machine, Journey (C RNG) and the Drift palette continuity. */
+#include "check.h"
+#include "core/og_world.h"
+#include <math.h>
+#include <string.h>
+
+/* ---- a tiny JSON reader (enough for the fixture) ------------------------------------------------- */
+enum { J_NULL, J_NUM, J_STR, J_ARR, J_OBJ, J_BOOL };
+typedef struct jv {
+	int type;
+	double num;
+	char *str;
+	int n;
+	struct jv *items;
+	char **keys;
+} jv;
+
+static const char *jp;
+static void j_ws(void)
+{
+	while (*jp == ' ' || *jp == '\n' || *jp == '\r' || *jp == '\t')
+		jp++;
+}
+static char *j_str(void)
+{
+	const char *s = ++jp;
+	while (*jp && *jp != '"') {
+		if (*jp == '\\')
+			jp++;
+		jp++;
+	}
+	size_t n = (size_t)(jp - s);
+	char *o = malloc(n + 1);
+	memcpy(o, s, n);
+	o[n] = 0;
+	jp++;
+	return o;
+}
+static void j_val(jv *v)
+{
+	j_ws();
+	memset(v, 0, sizeof(*v));
+	if (*jp == '{' || *jp == '[') {
+		int obj = *jp == '{';
+		char close = obj ? '}' : ']';
+		v->type = obj ? J_OBJ : J_ARR;
+		int cap = 8;
+		v->items = malloc(sizeof(jv) * cap);
+		if (obj)
+			v->keys = malloc(sizeof(char *) * cap);
+		jp++;
+		j_ws();
+		while (*jp != close) {
+			if (v->n == cap) {
+				cap *= 2;
+				v->items = realloc(v->items, sizeof(jv) * cap);
+				if (obj)
+					v->keys = realloc(v->keys, sizeof(char *) * cap);
+			}
+			if (obj) {
+				j_ws();
+				v->keys[v->n] = j_str();
+				j_ws();
+				jp++; /* : */
+			}
+			j_val(&v->items[v->n++]);
+			j_ws();
+			if (*jp == ',')
+				jp++;
+			j_ws();
+		}
+		jp++;
+	} else if (*jp == '"') {
+		v->type = J_STR;
+		v->str = j_str();
+	} else if (!strncmp(jp, "true", 4)) {
+		v->type = J_BOOL, v->num = 1, jp += 4;
+	} else if (!strncmp(jp, "false", 5)) {
+		v->type = J_BOOL, jp += 5;
+	} else if (!strncmp(jp, "null", 4)) {
+		v->type = J_NULL, jp += 4;
+	} else {
+		char *e;
+		v->type = J_NUM;
+		v->num = strtod(jp, &e);
+		jp = e;
+	}
+}
+static const jv *jget(const jv *o, const char *k)
+{
+	static jv none;
+	if (o && o->type == J_OBJ)
+		for (int i = 0; i < o->n; i++)
+			if (!strcmp(o->keys[i], k))
+				return &o->items[i];
+	return &none;
+}
+static const jv *jat(const jv *a, int i) { return &a->items[i]; }
+static double jnum(const jv *v) { return v->num; }
+
+static jv fix;
+static int load_fixture(void)
+{
+	const char *path = OG_DATA_DIR "/../tests/fixtures/reference.json";
+	FILE *f = fopen(path, "rb");
+	if (!f) {
+		printf("FAIL: cannot open %s\n", path);
+		return 0;
+	}
+	fseek(f, 0, SEEK_END);
+	long n = ftell(f);
+	fseek(f, 0, SEEK_SET);
+	char *buf = malloc((size_t)n + 1);
+	if (fread(buf, 1, (size_t)n, f) != (size_t)n)
+		n = 0;
+	buf[n] = 0;
+	fclose(f);
+	jp = buf;
+	j_val(&fix);
+	return fix.type == J_OBJ;
+}
+
+static void state_from(const jv *st, og_wstate *s)
+{
+	og_world_init(s, 1);
+	s->place = (int)jnum(jget(st, "place"));
+	s->placeB = (int)jnum(jget(st, "placeB"));
+	s->time = (float)jnum(jget(st, "time"));
+	s->season = (int)jnum(jget(st, "season"));
+	s->weather = (int)jnum(jget(st, "weather"));
+	s->speed = (float)jnum(jget(st, "speed"));
+	s->camZ = jnum(jget(st, "camZ"));
+	s->T = jnum(jget(st, "T"));
+	s->band0 = jnum(jat(jget(st, "band"), 0));
+	s->band1 = jnum(jat(jget(st, "band"), 1));
+}
+
+#define TOL 1e-4
+static int near(double a, double b, double tol) { return fabs(a - b) <= tol; }
+
+/* ---- reference checks ---------------------------------------------------------------------------- */
+
+static void path_matches(void)
+{
+	const jv *sts = jget(&fix, "states");
+	int n = 0;
+	for (int i = 0; i < sts->n; i++) {
+		const jv *d = jat(sts, i), *z = jget(d, "z"), *px = jget(d, "pathX"), *gz = jget(d, "Gz");
+		for (int k = 0; k < z->n; k++, n++) {
+			double zz = jnum(jat(z, k));
+			CHECK(near(og_path_x(zz), jnum(jat(px, k)), TOL), "pathX(%g) = %g, ref %g", zz, og_path_x(zz),
+			      jnum(jat(px, k)));
+			CHECK(near(og_gz(zz), jnum(jat(gz, k)), TOL), "Gz(%g) = %g, ref %g", zz, og_gz(zz), jnum(jat(gz, k)));
+		}
+	}
+	const jv *p = jget(&fix, "path");
+	for (int k = 0; k < p->n; k++, n++) {
+		const jv *e = jat(p, k);
+		double zz = jnum(jat(e, 0));
+		CHECK(near(og_path_x(zz), jnum(jat(e, 1)), TOL), "pathX(%g) = %g, ref %g", zz, og_path_x(zz), jnum(jat(e, 1)));
+		CHECK(near(og_gz(zz), jnum(jat(e, 2)), TOL), "Gz(%g)", zz);
+	}
+	printf("path_matches: %d z values\n", n);
+}
+
+static void center_y_matches(void)
+{
+	const jv *sts = jget(&fix, "states");
+	for (int i = 0; i < sts->n; i++) {
+		const jv *d = jat(sts, i);
+		og_wstate s;
+		state_from(jget(d, "state"), &s);
+		float pa[OG_NPARAM][4], pb[OG_NPARAM][4];
+		og_world_params(&s, pa, pb);
+		for (int r = 0; r < OG_NPARAM; r++)
+			for (int c = 0; c < 4; c++) {
+				CHECK(near(pa[r][c], jnum(jat(jat(jget(d, "pa"), r), c)), 1e-6), "state %d pa[%d][%d]", i, r, c);
+				CHECK(near(pb[r][c], jnum(jat(jat(jget(d, "pb"), r), c)), 1e-6), "state %d pb[%d][%d]", i, r, c);
+			}
+		const jv *z = jget(d, "z"), *cy = jget(d, "centerY");
+		for (int k = 0; k < z->n; k++) {
+			double zz = jnum(jat(z, k));
+			float v = og_center_y(&s, zz, pa, pb);
+			CHECK(near(v, jnum(jat(cy, k)), TOL), "state %d centerY(%g) = %g, ref %g", i, zz, v, jnum(jat(cy, k)));
+		}
+	}
+}
+
+static void camera_matches(void)
+{
+	const jv *sts = jget(&fix, "states");
+	for (int i = 0; i < sts->n; i++) {
+		const jv *d = jat(sts, i), *rc = jget(d, "camera");
+		og_wstate s;
+		state_from(jget(d, "state"), &s);
+		float pa[OG_NPARAM][4], pb[OG_NPARAM][4];
+		og_world_params(&s, pa, pb);
+		og_cam c = og_camera(&s, pa, pb);
+		CHECK(near(c.x, jnum(jget(rc, "x")), TOL), "state %d cam.x %g ref %g", i, c.x, jnum(jget(rc, "x")));
+		CHECK(near(c.y, jnum(jget(rc, "y")), TOL), "state %d cam.y %g ref %g", i, c.y, jnum(jget(rc, "y")));
+		CHECK(near(c.z, jnum(jget(rc, "z")), TOL), "state %d cam.z", i);
+		CHECK(near(c.yaw, jnum(jget(rc, "yaw")), TOL), "state %d cam.yaw %g ref %g", i, c.yaw, jnum(jget(rc, "yaw")));
+		CHECK(near(c.slope, jnum(jget(rc, "slope")), TOL), "state %d cam.slope %g ref %g", i, c.slope,
+		      jnum(jget(rc, "slope")));
+		CHECK(near(c.hz, jnum(jget(rc, "hz")), TOL), "state %d cam.hz %g ref %g", i, c.hz, jnum(jget(rc, "hz")));
+	}
+}
+
+static void palette_matches(void)
+{
+	static float pal[OG_NRAMPS * OG_RAMP][3];
+	const jv *sts = jget(&fix, "states");
+	double worst = 0;
+	for (int i = 0; i < sts->n; i++) {
+		const jv *d = jat(sts, i), *rp = jget(d, "pal"), *fc = jget(d, "fogCol");
+		og_wstate s;
+		state_from(jget(d, "state"), &s);
+		float pa[OG_NPARAM][4], pb[OG_NPARAM][4], fog[3];
+		og_world_params(&s, pa, pb);
+		og_cam c = og_camera(&s, pa, pb);
+		og_palette(&s, &c, pal, fog);
+		CHECK(rp->n == OG_NRAMPS * OG_RAMP * 3, "state %d palette size %d", i, rp->n);
+		for (int k = 0; k < rp->n && k < OG_NRAMPS * OG_RAMP * 3; k++) {
+			double e = fabs(pal[k / 3][k % 3] - jnum(jat(rp, k)));
+			if (e > worst)
+				worst = e;
+			CHECK(e <= 1.0 / 255, "state %d pal ramp %d colour %d ch %d = %g, ref %g", i, k / 18, (k / 3) % 6,
+			      k % 3, pal[k / 3][k % 3], jnum(jat(rp, k)));
+		}
+		for (int k = 0; k < 3; k++)
+			CHECK(near(fog[k], jnum(jat(fc, k)), 1.0 / 255), "state %d fogCol", i);
+	}
+	printf("palette_matches: worst %.2e\n", worst);
+}
+
+static void tb_check(const og_tblend *r, const jv *ref, double t)
+{
+	for (int i = 0; i < OG_RAMP; i++)
+		for (int c = 0; c < 3; c++) {
+			CHECK(near(r->sky[i][c], jnum(jat(jat(jget(ref, "sky"), i), c)), TOL), "tb(%g) sky", t);
+			CHECK(near(r->cloud[i][c], jnum(jat(jat(jget(ref, "cloud"), i), c)), TOL), "tb(%g) cloud", t);
+		}
+	for (int c = 0; c < 3; c++) {
+		CHECK(near(r->tint[c], jnum(jat(jget(ref, "tint"), c)), TOL), "tb(%g) tint", t);
+		CHECK(near(r->lift[c], jnum(jat(jget(ref, "lift"), c)), TOL), "tb(%g) lift", t);
+	}
+	CHECK(near(r->sat, jnum(jget(ref, "sat")), TOL), "tb(%g) sat", t);
+	CHECK(near(r->el, jnum(jget(ref, "el")), TOL), "tb(%g) el %g ref %g", t, r->el, jnum(jget(ref, "el")));
+	CHECK(near(r->az, jnum(jget(ref, "az")), TOL), "tb(%g) az", t);
+	CHECK(near(r->night, jnum(jget(ref, "night")), TOL), "tb(%g) night %g ref %g", t, r->night, jnum(jget(ref, "night")));
+	CHECK(near(r->cov, jnum(jget(ref, "cov")), TOL), "tb(%g) cov", t);
+	CHECK(near(r->ray, jnum(jget(ref, "ray")), TOL), "tb(%g) ray", t);
+	CHECK(near(r->fog[0], jnum(jat(jget(ref, "fog"), 0)), TOL), "tb(%g) fog0", t);
+	CHECK(near(r->fog[1], jnum(jat(jget(ref, "fog"), 1)), TOL), "tb(%g) fog1", t);
+}
+
+static void time_blend_matches(void)
+{
+	const jv *tb = jget(&fix, "timeBlend");
+	og_tblend r;
+	for (int i = 0; i < tb->n; i++) {
+		double t = jnum(jget(jat(tb, i), "t"));
+		og_time_blend((float)t, &r);
+		tb_check(&r, jget(jat(tb, i), "r"), t);
+	}
+	const jv *sts = jget(&fix, "states");
+	for (int i = 0; i < sts->n; i++) {
+		double t = jnum(jget(jget(jat(sts, i), "state"), "time"));
+		og_time_blend((float)t, &r);
+		tb_check(&r, jget(jat(sts, i), "timeBlend"), t);
+	}
+}
+
+static void particles_check(int i, og_wstate *s, const og_cam *c, const jv *rp)
+{
+	float pt[OG_NPART][4], pf[OG_NPART][4];
+	int w = (int)jnum(jget(rp, "w")), h = (int)jnum(jget(rp, "h"));
+	float F = h * 0.9f;
+	float hzp = (float)jnum(jget(rp, "HZp"));
+	int n = og_particles(s, c, w, h, F, hzp, pt, pf);
+	const jv *l = jget(rp, "list");
+	CHECK(n == l->n, "state %d %dx%d: %d particles, ref %d", i, w, h, n, l->n);
+	for (int k = 0; k < n && k < l->n; k++) {
+		const jv *q = jat(l, k);
+		CHECK(near(pt[k][0], jnum(jat(q, 0)), 0.05) && near(pt[k][1], jnum(jat(q, 1)), 0.05),
+		      "state %d particle %d at (%g,%g), ref (%g,%g)", i, k, pt[k][0], pt[k][1], jnum(jat(q, 0)), jnum(jat(q, 1)));
+		CHECK(near(pt[k][2], jnum(jat(q, 2)), 1e-4 * fmax(1, fabs(jnum(jat(q, 2))))), "state %d particle %d z", i, k);
+		CHECK(pt[k][3] == jnum(jat(q, 3)), "state %d particle %d type", i, k);
+		for (int j = 0; j < 4; j++)
+			CHECK(pf[k][j] == jnum(jat(q, 4 + j)), "state %d particle %d pf[%d] = %g, ref %g", i, k, j, pf[k][j],
+			      jnum(jat(q, 4 + j)));
+	}
+}
+
+static void particles_match(void)
+{
+	const jv *sts = jget(&fix, "states");
+	int total = 0;
+	for (int i = 0; i < sts->n; i++) {
+		const jv *d = jat(sts, i);
+		og_wstate s;
+		state_from(jget(d, "state"), &s);
+		float pa[OG_NPARAM][4], pb[OG_NPARAM][4];
+		og_world_params(&s, pa, pb);
+		og_cam c = og_camera(&s, pa, pb);
+		particles_check(i, &s, &c, jget(d, "particles"));
+		particles_check(i, &s, &c, jget(d, "particlesHD"));
+		total += jget(jget(d, "particles"), "list")->n;
+	}
+	printf("particles_match: %d particles at 480x270 (and 1080p)\n", total);
+}
+
+static void v4(const char *what, int i, const float *a, const jv *ref, int n)
+{
+	for (int k = 0; k < n; k++)
+		CHECK(near(a[k], jnum(jat(ref, k)), TOL), "state %d %s[%d] = %g, ref %g", i, what, k, a[k], jnum(jat(ref, k)));
+}
+
+static void frame_matches(void)
+{
+	const jv *sts = jget(&fix, "states");
+	for (int i = 0; i < sts->n; i++) {
+		const jv *d = jat(sts, i), *u = jget(d, "uniforms");
+		og_wstate s;
+		state_from(jget(d, "state"), &s);
+		og_frame_uniforms fu;
+		og_cam c;
+		og_frame(&s, 480, 270, &fu, &c);
+		v4("SUN", i, fu.sun, jget(u, "SUN"), 4);
+		v4("CLD", i, fu.cld, jget(u, "CLD"), 4);
+		v4("XTRA", i, fu.xtra, jget(u, "XTRA"), 4);
+		v4("SEA", i, fu.sea, jget(u, "SEA"), 4);
+		v4("WX", i, fu.wx, jget(u, "WX"), 4);
+		v4("FOG", i, fu.fog, jget(u, "FOG"), 2);
+		v4("BKA", i, fu.bka, jget(u, "BKA"), 4);
+		v4("BKB", i, fu.bkb, jget(u, "BKB"), 4);
+		v4("BKA2", i, fu.bka2, jget(u, "BKA2"), 4);
+		v4("BKB2", i, fu.bkb2, jget(u, "BKB2"), 4);
+		v4("SEED", i, fu.seed, jget(u, "SEED"), 2);
+		CHECK(near(fu.ray, jnum(jget(u, "RAY")), TOL), "state %d RAY %g ref %g", i, fu.ray, jnum(jget(u, "RAY")));
+		CHECK(near(fu.hz_px, jnum(jget(u, "HZ")), 1e-3), "state %d HZ %g ref %g", i, fu.hz_px, jnum(jget(u, "HZ")));
+		const jv *cam = jget(u, "CAM");
+		CHECK(near(c.x, jnum(jat(cam, 0)), TOL) && near(c.y, jnum(jat(cam, 1)), TOL) && near(c.z, jnum(jat(cam, 2)), TOL) &&
+			      near(c.yaw, jnum(jat(cam, 3)), TOL),
+		      "state %d CAM", i);
+		float pt[OG_NPART][4], pf[OG_NPART][4];
+		int n = og_particles(&s, &c, 480, 270, 270 * 0.9f, fu.hz_px, pt, pf);
+		CHECK(n == (int)jnum(jget(u, "NP")), "state %d NP %d ref %g", i, n, jnum(jget(u, "NP")));
+	}
+}
+
+/* ---- C-side behaviour ---------------------------------------------------------------------------- */
+
+static void ids_roundtrip(void)
+{
+	static const char *want[OG_NPLACES] = {"old_growth", "birch", "pine", "cypress", "gully", "prairie",
+					      "meadow", "poppy", "bluebonnet", "snow", "hill_country", "falls",
+					      "desert", "dunes", "alpine", "sunflower", "redwood", "mushroom"};
+	for (int i = 0; i < OG_NPLACES; i++) {
+		CHECK(!strcmp(og_place_id(i), want[i]), "place %d id %s", i, og_place_id(i));
+		CHECK(og_place_find(og_place_id(i)) == i, "place %d roundtrip", i);
+		CHECK(og_place_name(i) && og_place_name(i)[0], "place %d name", i);
+	}
+	for (int i = 0; i < OG_NTIMES; i++)
+		CHECK(og_time_find(og_time_id(i)) == i, "time %d", i);
+	for (int i = 0; i < OG_NSEASONS; i++)
+		CHECK(og_season_find(og_season_id(i)) == i, "season %d", i);
+	for (int i = 0; i < OG_NWEATHERS; i++)
+		CHECK(og_weather_find(og_weather_id(i)) == i, "weather %d", i);
+	CHECK(!strcmp(og_time_id(4), "night") && !strcmp(og_season_id(3), "winter") && !strcmp(og_weather_id(4), "petals"),
+	      "id spellings");
+	CHECK(og_place_find("nope") == -1 && og_place_find(NULL) == -1 && og_time_find("drift") == -1, "unknown ids");
+	CHECK(og_place_id(-1) == NULL && og_place_id(OG_NPLACES) == NULL, "out-of-range ids");
+}
+
+/* fly at Speed s for sec seconds at 60 fps, ticking the band machine */
+static void fly(og_wstate *s, float sec)
+{
+	for (int f = 0; f < (int)(sec * 60); f++) {
+		s->T += 1.0 / 60;
+		s->camZ += (1.0 / 60) * s->speed * OG_BASE;
+		og_journey_tick(s, 1.0f / 60);
+	}
+}
+
+static void band_spam(void)
+{
+	og_wstate s;
+	og_world_init(&s, 7);
+	og_world_request_place(&s, 5, 0, 19);
+	CHECK(s.placeB == 5 && s.place == 0 && s.pending == -1, "idle request starts a band");
+	CHECK(near(s.band0, s.camZ + OG_BAND_LEAD, 1e-9) && near(s.band1 - s.band0, 19 * OG_BASE, 1e-4),
+	      "band [%g, %g] at camZ %g", s.band0, s.band1, s.camZ);
+	CHECK(og_world_band_active(&s), "band active");
+	fly(&s, 2);
+	for (int k = 0; k < 10; k++)
+		og_world_request_place(&s, 6 + k, 0, 19);
+	CHECK(s.placeB == 5 && s.pending == 15, "10 requests in one band: placeB %d, pending %d (want 5, 15)", s.placeB,
+	      s.pending);
+	/* the band ends (camera past band1 + 6), the pending one starts */
+	double end = s.band1;
+	while (s.camZ <= end + 6.0 + 1e-6)
+		fly(&s, 1.0f / 60);
+	CHECK(s.place == 5 && s.placeB == 15 && s.pending == -1, "pending applied at band end: place %d placeB %d",
+	      s.place, s.placeB);
+	CHECK(s.band0 >= s.camZ + OG_BAND_LEAD - 1e-6, "pending band starts ahead");
+	/* asking again for the place already growing in clears a pending request */
+	og_world_request_place(&s, 3, 1, 19);
+	og_world_request_place(&s, 15, 0, 19);
+	CHECK(s.pending == -1, "request for placeB clears pending");
+	/* quick band length; band length is fixed at band start (speed changes later don't move it) */
+	og_world_init(&s, 7);
+	s.speed = 2;
+	og_world_request_place(&s, 9, 1, 19);
+	CHECK(near(s.band1 - s.band0, OG_BAND_QUICK, 1e-9), "quick band 6 u");
+	og_world_init(&s, 7);
+	s.speed = 2;
+	og_world_request_place(&s, 9, 0, 10);
+	CHECK(near(s.band1 - s.band0, 10 * OG_BASE * 2, 1e-4), "growin band = 10 s x 1.6 x speed 2");
+	s.speed = 0.5f;
+	CHECK(near(s.band1 - s.band0, 10 * OG_BASE * 2, 1e-4), "band fixed at start");
+	/* idle request for the current place does nothing */
+	og_world_init(&s, 7);
+	og_world_request_place(&s, 0, 0, 19);
+	CHECK(s.band0 >= OG_BAND_NONE && s.pending == -1, "request current place: no band");
+}
+
+static int in_next(int from, int to);
+
+static void journey_runs(void)
+{
+	og_wstate s;
+	og_world_init(&s, 12345);
+	og_journey_set(&s, 1);
+	CHECK(s.journey && s.placeB != s.place && s.band0 >= s.camZ + OG_BAND_LEAD - 1e-6, "journey schedules ahead");
+	int changes = 0, last = s.place, bad = 0;
+	double t0 = s.camZ;
+	for (int f = 0; f < 60 * 60 * 30 && changes < 40; f++) { /* up to 30 min */
+		s.T += 1.0 / 60;
+		s.camZ += OG_BASE / 60;
+		og_journey_tick(&s, 1.0f / 60);
+		if (s.place != last) {
+			if (!in_next(last, s.place))
+				bad++;
+			last = s.place;
+			changes++;
+			/* no pop: the next band never starts inside the visible range */
+			if (s.band0 < s.camZ + OG_BAND_LEAD - 1e-6)
+				bad++;
+		}
+	}
+	double per = (s.camZ - t0) / OG_BASE / changes;
+	CHECK(changes >= 10, "journey made %d changes", changes);
+	CHECK(bad == 0, "journey: %d moves outside NEXT or bands starting too close", bad);
+	printf("journey_runs: %d changes, %.1f s per place at Speed 1 (reference ~30 s; LEAD %.0f u)\n", changes, per,
+	       OG_BAND_LEAD);
+	/* same seed, same journey */
+	og_wstate a, b;
+	og_world_init(&a, 99);
+	og_world_init(&b, 99);
+	og_journey_set(&a, 1);
+	og_journey_set(&b, 1);
+	fly(&a, 300);
+	fly(&b, 300);
+	CHECK(a.place == b.place && a.placeB == b.placeB && a.band0 == b.band0, "journey deterministic per seed");
+	/* a manual request during a Journey band is deferred, then Journey carries on from it */
+	og_world_init(&s, 3);
+	og_journey_set(&s, 1);
+	fly(&s, 5);
+	int want = s.placeB == 7 ? 8 : 7;
+	og_world_request_place(&s, want, 0, 19);
+	CHECK(s.pending == want && s.placeB != want, "journey: request deferred");
+	while (s.placeB != want && s.camZ < 1e4)
+		fly(&s, 1);
+	CHECK(s.placeB == want && s.pending == -1 && s.journey, "journey: pending grows in next");
+	while (s.place != want && s.camZ < 1e4)
+		fly(&s, 1);
+	fly(&s, 1);
+	CHECK(s.place == want && og_world_band_active(&s) && s.placeB != want, "journey resumes after the request");
+	/* journey off mid-band lets the band finish (no pop) */
+	og_world_init(&s, 5);
+	og_journey_set(&s, 1);
+	fly(&s, 50); /* band now showing */
+	CHECK(og_world_band_active(&s), "journey band active");
+	int pb = s.placeB;
+	og_journey_set(&s, 0);
+	CHECK(s.placeB == pb && og_world_band_active(&s), "journey off keeps the visible band");
+	fly(&s, 60);
+	CHECK(s.place == pb && !og_world_band_active(&s) && s.band0 >= OG_BAND_NONE, "band finished, idle");
+}
+
+static const int next_tab[OG_NPLACES][6] = {
+	{1, 16, 17, 4, 2, -1}, {0, 2, 6, 9, -1}, {1, 9, 14, 0, -1}, {4, 11, 0, 10, 13, -1}, {11, 3, 0, 17, -1},
+	{6, 8, 10, 15, -1},    {5, 7, 8, 1, 15, -1}, {6, 8, 15, -1}, {6, 7, 5, 10, -1}, {2, 14, 1, -1},
+	{8, 5, 12, 11, 3, -1}, {4, 3, 10, -1},  {10, 13, -1},   {12, 3, 5, -1},  {2, 9, -1},
+	{5, 6, 7, -1},         {0, 17, -1},     {0, 16, 4, -1}};
+static int in_next(int from, int to)
+{
+	for (int k = 0; next_tab[from][k] >= 0; k++)
+		if (next_tab[from][k] == to)
+			return 1;
+	return 0;
+}
+
+static void drift_continuity(void)
+{
+	static float pal[OG_NRAMPS * OG_RAMP][3], prev[OG_NRAMPS * OG_RAMP][3];
+	og_wstate s;
+	og_world_init(&s, 1);
+	s.time = 0;
+	float pa[OG_NPARAM][4], pb[OG_NPARAM][4], fog[3];
+	double worst = 0, worst_t = 0, nworst = 0, nworst_t = 0;
+	float prev_night = 0;
+	int steps = 0;
+	float speed = 1;
+	og_frame_uniforms fu;
+	og_cam c;
+	while (s.time < 5.0f - 1e-6f) {
+		og_world_params(&s, pa, pb);
+		c = og_camera(&s, pa, pb);
+		og_palette(&s, &c, pal, fog);
+		og_frame(&s, 480, 270, &fu, &c);
+		if (steps) {
+			for (int k = 0; k < OG_NRAMPS * OG_RAMP; k++)
+				for (int j = 0; j < 3; j++) {
+					double e = fabs(pal[k][j] - prev[k][j]);
+					if (e > worst)
+						worst = e, worst_t = s.time;
+				}
+			if (fabs(fu.sun[2] - prev_night) > nworst)
+				nworst = fabs(fu.sun[2] - prev_night), nworst_t = s.time;
+		}
+		memcpy(prev, pal, sizeof(pal));
+		prev_night = fu.sun[2];
+		float t = s.time;
+		og_time_drift(&s, 1.0f / 60 * speed);
+		if (s.time < t) /* wrapped */
+			break;
+		steps++;
+	}
+	CHECK(worst <= 3.0 / 255, "drift: palette step %.4f at time %.4f (bound %.4f)", worst, worst_t, 3.0 / 255);
+	printf("drift_continuity: %d steps, worst palette step %.5f (= %.3f/255) at time %.3f; palette has no night "
+	       "term; the reference's night uniform snaps by %.2f at time %.3f (SUN.z, shader side)\n",
+	       steps, worst, worst * 255, worst_t, nworst, nworst_t);
+}
+
+int main(void)
+{
+	if (!load_fixture())
+		return 1;
+	path_matches();
+	center_y_matches();
+	camera_matches();
+	palette_matches();
+	time_blend_matches();
+	particles_match();
+	frame_matches();
+	ids_roundtrip();
+	band_spam();
+	journey_runs();
+	drift_continuity();
+	if (fails) {
+		printf("%d failure(s)\n", fails);
+		return 1;
+	}
+	printf("world: all passed\n");
+	return 0;
+}

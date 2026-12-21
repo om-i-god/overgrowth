@@ -1,0 +1,110 @@
+/* og_world — the CPU half of the pixel-art mockup (docs/superpowers/specs/pixel-reference.html), ported
+ * verbatim: the palette/grading tables, TIMES, PLACES, NEXT, and the JS functions seasonParams, pAt, ledge,
+ * centerY, camera, timeBlend, grader, seasonGrass, seasonGround, buildPalette, hsh, particles, scheduleNext,
+ * journeyTick. Plain C, no OBS; checked against values dumped from the mockup (tests/fixtures/reference.json).
+ *
+ * Doubles where the show needs them: camZ, the band and T stay double (show runs reach camZ ~1e5 and
+ * T ~6e4 s, where float steps would stutter); og_cam.z is double for the same reason. */
+#pragma once
+
+#define OG_NPLACES 18
+#define OG_NTIMES 5
+#define OG_NSEASONS 4
+#define OG_NWEATHERS 5
+#define OG_NRAMPS 36   /* palette ramps (R_SKY .. R_FUNGI, the shader's P[] layout) */
+#define OG_RAMP 6      /* colours per ramp */
+#define OG_NPARAM 11   /* per-place param vec4s (P0..P10) */
+#define OG_NPART 40    /* max particles */
+
+#define OG_BASE 1.6           /* flight units per second at Speed 1 */
+#define OG_BAND_NONE 1e9      /* band = [1e9, 1e9+1]: no band */
+#define OG_BAND_QUICK 6.0     /* quick (controller L/R) band length, units */
+#define OG_BAND_LEAD 70.0     /* a requested band starts this far ahead of the camera (see og_world.c) */
+#define OG_JOURNEY_HOLD 18.0  /* Journey: units between one band's end and the next band's start */
+
+/* ids (index = id) and display names */
+const char *og_place_id(int i);
+const char *og_place_name(int i);
+int og_place_find(const char *id); /* -1 if unknown */
+const char *og_time_id(int i);
+int og_time_find(const char *id);
+const char *og_season_id(int i);
+int og_season_find(const char *id);
+const char *og_weather_id(int i);
+int og_weather_find(const char *id);
+
+typedef struct og_wstate {
+	int place, placeB;      /* place behind / ahead of the band */
+	float time;             /* 0..5: dawn, day, golden, dusk, night (fractional = between) */
+	int season, weather;
+	float speed;            /* Speed setting (band length scale) */
+	double camZ;            /* flight distance */
+	double T;               /* seconds (sway, particles) */
+	double band0, band1;    /* grow-in band in world z: z < band0 is place, z > band1 is placeB */
+	int journey;            /* Journey on */
+	unsigned rng;           /* xorshift32 state for Journey (never 0) */
+	int recent[4];          /* Journey: last 4 places picked (-1 = empty) */
+	int pending;            /* deferred place request (-1 = none); latest wins */
+	int pending_quick;      /* that request's quick flag */
+	float growin_s;         /* Grow-in setting, seconds (band length = growin_s * OG_BASE * speed) */
+} og_wstate;
+
+typedef struct og_cam {
+	float x, y;
+	double z;
+	float yaw, slope, hz;
+} og_cam;
+
+/* a state at the mockup's defaults: Old-growth forest, day, summer, clear, camZ 300, no band */
+void og_world_init(og_wstate *s, unsigned seed);
+
+/* stateParams: seasonParams(place) and seasonParams(placeB) */
+void og_world_params(const og_wstate *s, float pa[OG_NPARAM][4], float pb[OG_NPARAM][4]);
+float og_path_x(double z);
+float og_gz(double z);
+float og_center_y(const og_wstate *s, double z, const float pa[][4], const float pb[][4]);
+og_cam og_camera(const og_wstate *s, const float pa[][4], const float pb[][4]);
+
+/* timeBlend */
+typedef struct og_tblend {
+	float sky[OG_RAMP][3], cloud[OG_RAMP][3];
+	float tint[3], lift[3];
+	float sat, el, az, night, cov, ray, fog[2];
+} og_tblend;
+void og_time_blend(float t, og_tblend *r);
+
+/* buildPalette: 36 ramps x 6 colours, 0..1, in the shader's P[] order; fog_col = dist[5] */
+void og_palette(const og_wstate *s, const og_cam *c, float out[OG_NRAMPS * OG_RAMP][3], float fog_col[3]);
+
+/* everything draw() computes except the arrays (palette, params, particles) */
+typedef struct og_frame_uniforms {
+	float sun[4];   /* az, el, night, cov */
+	float cld[4];   /* cloud styles */
+	float xtra[4];  /* canopy fog, fog bank, glow, sea */
+	float sea[4];   /* season, snow cover, winter, spring */
+	float wx[4];    /* rain, snow, mist, petals */
+	float fog[2];
+	float ray;
+	float hz_px;    /* HZ: horizon offset in pixels */
+	float bka[4], bkb[4], bka2[4], bkb2[4];
+	float seed[2];
+} og_frame_uniforms;
+void og_frame(const og_wstate *s, int w, int h, og_frame_uniforms *u, og_cam *cam);
+
+/* particles: pt = [x, y, z, type], pf = [frame, ramp, ramp index, scale]; returns the count (<= 40).
+ * F = h * 0.9, hzp = og_frame's hz_px. */
+int og_particles(const og_wstate *s, const og_cam *c, int w, int h, float F, float hzp, float pt[OG_NPART][4],
+		 float pf[OG_NPART][4]);
+
+/* Journey (journeyTick / setJourney / scheduleNext with a seeded xorshift for Math.random), and the
+ * deferred band state machine for every place change. og_journey_tick must run every frame (after camZ
+ * advances) whether Journey is on or off: it ends bands and applies the pending request. */
+void og_journey_tick(og_wstate *s, float dt);
+void og_journey_set(og_wstate *s, int on);
+/* request a place: starts a band OG_BAND_LEAD ahead if idle, otherwise stores it as pending (latest
+ * wins). Band length = quick ? OG_BAND_QUICK : growin_s * OG_BASE * speed, fixed at band start. */
+void og_world_request_place(og_wstate *s, int place, int quick, float growin_s);
+int og_world_band_active(const og_wstate *s); /* a band is growing in (until camZ passes band1 + 6) */
+/* Time = Drift: the reference's journeyTick time advance (1 time unit per 70 s), split out because the
+ * plugin's Drift is its own setting */
+void og_time_drift(og_wstate *s, float dt);
