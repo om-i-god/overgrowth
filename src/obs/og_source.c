@@ -319,14 +319,10 @@ static void og_place_key(og_source *f, int which)
 		f->want = (base + 1) % OG_NPLACES;
 	} else if (which == OG_HK_PREV) {
 		f->want = (base + OG_NPLACES - 1) % OG_NPLACES;
-	} else if (which == OG_KEY_RANDOM) { /* any place but the one it is at or heading to */
-		unsigned x = f->cue_rng;
-		x ^= x << 13;
-		x ^= x >> 17;
-		x ^= x << 5;
-		f->cue_rng = x;
-		int r = (int)(x % (OG_NPLACES - 1));
-		f->want = r >= base ? r + 1 : r;
+	} else if (which == OG_KEY_RANDOM) {
+		/* any place but the one it is heading to and, while a band grows in, the one still on screen behind it */
+		int behind = f->pub.band0 < OG_BAND_NONE ? f->pub.place : -1;
+		f->want = og_place_random(&f->cue_rng, base, behind);
 	} else { /* Journey on / off (off stays on the place Journey is heading to) */
 		f->want = f->want == OG_JOURNEY ? base : OG_JOURNEY;
 	}
@@ -422,9 +418,7 @@ static int og_json_get(const char *j, const char *key, double *num, char *str, s
 		snprintf(str, ns, "%.*s", (int)(n < ns - 1 ? n : ns - 1), p);
 		return 2;
 	}
-	char *end = NULL;
-	*num = strtod(p, &end);
-	return end != p ? 1 : 0;
+	return og_pad_parse_num(p, num, NULL); /* locale-free: strtod would read "0.5" as 0 under a comma locale */
 }
 
 /* og_view(in string json): {"place":"dunes"|3, "time":"night"|3.5, "season":..., "weather":..., "t":10,

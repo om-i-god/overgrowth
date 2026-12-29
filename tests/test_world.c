@@ -1167,6 +1167,91 @@ static void pad_hooks(void)
 	CHECK(a.lift > 0.3f, "pad flash: lift %g", a.lift);
 }
 
+/* R2 surge through og_pad and the drive (the whole path, one ease): a full press reaches 90 % of the push within
+ * 0.3 s, a release falls to 10 % within the spec's 0.3 .. 0.8 s, and the rate never steps over 5 % per 1/60 s */
+static void pad_surge_times(void)
+{
+	const float dt = 1.0f / 60;
+	og_pad p;
+	og_pad_out o;
+	og_wstate s;
+	og_pad_init(&p);
+	og_world_init(&s, 1);
+	for (int i = 0; i < 60; i++) {
+		og_pad_step(&p, dt, &o);
+		s.pad = o;
+		og_world_drive(&s, dt, 0, 0, 0, 0, 0);
+	}
+	float r0 = s.rate, pr = s.rate, worst = 0;
+	og_pad_in full = {0, 0, 0, 0, 1, 0}, rest = {0};
+	og_pad_set(&p, &full);
+	int a90 = -1, ar90 = -1;
+	for (int i = 1; i <= 120; i++) {
+		og_pad_step(&p, dt, &o);
+		s.pad = o;
+		og_world_drive(&s, dt, 0, 0, 0, 0, 0);
+		if (a90 < 0 && s.surge_e >= 0.9f)
+			a90 = i;
+		if (ar90 < 0 && s.rate >= r0 + 0.9f * (r0 * 2.5f - r0))
+			ar90 = i;
+		worst = fmaxf(worst, fabsf(s.rate - pr) / pr);
+		pr = s.rate;
+	}
+	float top = s.surge_e, rtop = s.rate;
+	og_pad_set(&p, &rest);
+	int r10 = -1, rr10 = -1;
+	for (int i = 1; i <= 240; i++) {
+		og_pad_step(&p, dt, &o);
+		s.pad = o;
+		og_world_drive(&s, dt, 0, 0, 0, 0, 0);
+		if (r10 < 0 && s.surge_e <= 0.1f * top)
+			r10 = i;
+		if (rr10 < 0 && s.rate <= r0 + 0.1f * (rtop - r0))
+			rr10 = i;
+		worst = fmaxf(worst, fabsf(s.rate - pr) / pr);
+		pr = s.rate;
+	}
+	printf("pad_surge_times: attack 90 %% at %.3f s (rate %.3f s), release to 10 %% at %.3f s (rate %.3f s), worst "
+	       "per-step rate change %.4f\n",
+	       a90 * dt, ar90 * dt, r10 * dt, rr10 * dt, worst);
+	CHECK(top > 0.999f && near(rtop, r0 * 2.5f, 1e-3 * r0), "full surge: push %g, rate %g (want 1, %g)", top, rtop,
+	      r0 * 2.5f);
+	CHECK(a90 > 0 && a90 * dt <= 0.3f + 1e-4f, "surge attack: 90 %% at %.3f s (want <= 0.3)", a90 * dt);
+	CHECK(r10 > 0 && r10 * dt >= 0.3f - 1e-4f && r10 * dt <= 0.8f + 1e-4f, "surge release: 10 %% at %.3f s (want 0.3 .. 0.8)",
+	      r10 * dt);
+	CHECK(worst <= 0.05f, "surge: worst per-step rate change %.4f (bound 0.05)", worst);
+	CHECK(s.surge_e == 0.0f, "surge rests at exactly 0 (%g)", s.surge_e);
+}
+
+/* SELECT's random place: never a or b, every other place reachable, about uniform */
+static void place_random(void)
+{
+	static const int AB[][2] = {{3, -1}, {3, 3}, {3, 7}, {0, 17}, {-1, -1}, {17, 99}};
+	for (size_t k = 0; k < sizeof(AB) / sizeof(AB[0]); k++) {
+		unsigned rng = 12345;
+		int count[OG_NPLACES] = {0};
+		for (int i = 0; i < 17000; i++) {
+			int p = og_place_random(&rng, AB[k][0], AB[k][1]);
+			CHECK(p >= 0 && p < OG_NPLACES && p != AB[k][0] && p != AB[k][1], "random place %d (not %d / %d)", p, AB[k][0],
+			      AB[k][1]);
+			if (p >= 0 && p < OG_NPLACES)
+				count[p]++;
+		}
+		int n = 0, lo = 1 << 30, hi = 0;
+		for (int i = 0; i < OG_NPLACES; i++)
+			if (i != AB[k][0] && i != AB[k][1]) {
+				n++;
+				lo = count[i] < lo ? count[i] : lo;
+				hi = count[i] > hi ? count[i] : hi;
+			}
+		CHECK(lo > 17000 / n * 0.8 && hi < 17000 / n * 1.2, "random place over %d places: %d .. %d picks", n, lo, hi);
+	}
+	unsigned z = 0;
+	int p = og_place_random(&z, -1, -1);
+	CHECK(z != 0 && p >= 0 && p < OG_NPLACES, "a zero rng state still moves (%u)", z);
+	printf("place_random: done\n");
+}
+
 int main(void)
 {
 	if (!load_fixture())
@@ -1191,6 +1276,8 @@ int main(void)
 	migrate_look();
 	audio_mapping();
 	pad_hooks();
+	place_random();
+	pad_surge_times();
 	if (fails) {
 		printf("%d failure(s)\n", fails);
 		return 1;

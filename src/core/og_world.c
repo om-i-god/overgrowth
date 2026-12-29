@@ -1166,11 +1166,9 @@ void og_world_drive(og_wstate *s, float dt, float push, float flash, float shimm
 	/* a typed Speed change eases too, in log space (a 0.25 -> 3 jump is a ratio, not a distance) */
 	s->speed_e = expf(logf(s->speed_e) + (logf(speed) - logf(s->speed_e)) * a);
 	float pm = music * s->push_eased * s->music_gate;
-	/* the controller's surge: eased the same way, not gated by Music or Hold */
-	float surge = clamp01f(s->pad.surge);
-	s->surge_e += (surge - s->surge_e) * a;
-	if (surge == 0.0f && s->surge_e < 1e-5f)
-		s->surge_e = 0.0f;
+	/* the controller's surge, not gated by Music or Hold: og_pad has eased it already (attack ~0.3 s, release
+	 * ~0.45 s, inside its rate bound), so it is taken as it is; a second pole here made the attack ~1.5 s */
+	s->surge_e = clamp01f(s->pad.surge);
 	if (s->surge_e > pm)
 		pm = s->surge_e;
 	float target = (float)OG_BASE * s->speed_e * (1.0f + 1.5f * pm);
@@ -1250,6 +1248,22 @@ int og_particles_crossfade_ids(const float opt[OG_NPART][4], const float opf[OG_
 			n++;
 		}
 	return n;
+}
+
+int og_place_random(unsigned *rng, int a, int b)
+{
+	unsigned x = *rng ? *rng : 0x9e3779b9u;
+	x ^= x << 13;
+	x ^= x >> 17;
+	x ^= x << 5;
+	*rng = x;
+	int ex[2] = {a >= 0 && a < OG_NPLACES ? a : -1, b >= 0 && b < OG_NPLACES && b != a ? b : -1};
+	int n = OG_NPLACES - (ex[0] >= 0) - (ex[1] >= 0);
+	int r = (int)(x % (unsigned)n);
+	for (int i = 0; i < OG_NPLACES; i++)
+		if (i != ex[0] && i != ex[1] && r-- == 0)
+			return i;
+	return 0; /* not reached */
 }
 
 int og_world_target(const og_wstate *s)

@@ -1,5 +1,7 @@
 /* og_pad tests: the controller's eased model — follow / home times, rest, bounds, bloom decay, Home and the
  * per-step rate bound under random input. */
+#include <locale.h>
+#include <stdlib.h>
 #include "check.h"
 #include "core/og_pad.h"
 #include <math.h>
@@ -263,8 +265,44 @@ static void pad_radial_deadzone(void)
 	printf("pad_radial_deadzone: done\n");
 }
 
+/* og_pad_parse_num: the numbers the readers send, in any locale */
+static void pad_parse_num(void)
+{
+	static const struct {
+		const char *in;
+		int ok;
+		double v;
+		int used;
+	} T[] = {{"0.5", 1, 0.5, 3},       {"-1", 1, -1, 2},        {"1.000}", 1, 1, 5},   {"-0.125,", 1, -0.125, 6},
+		 {"+.25", 1, 0.25, 4},      {"7.", 1, 7, 2},         {"0", 1, 0, 1},        {"2e-3", 1, 0.002, 4},
+		 {"1E2", 1, 100, 3},        {"3e", 1, 3, 1},         {"", 0, 0, 0},         {"-", 0, 0, 0},
+		 {".", 0, 0, 0},            {"abc", 0, 0, 0},        {"\"1\"", 0, 0, 0},    {"0,5", 1, 0, 1}};
+	for (size_t i = 0; i < sizeof(T) / sizeof(T[0]); i++) {
+		double v = -99;
+		const char *end = NULL;
+		int ok = og_pad_parse_num(T[i].in, &v, &end);
+		CHECK(ok == T[i].ok, "parse '%s': ok %d (want %d)", T[i].in, ok, T[i].ok);
+		if (ok && T[i].ok)
+			CHECK(fabs(v - T[i].v) < 1e-12 && end == T[i].in + T[i].used, "parse '%s': %g, %d chars (want %g, %d)",
+			      T[i].in, v, (int)(end - T[i].in), T[i].v, T[i].used);
+	}
+	CHECK(!og_pad_parse_num(NULL, NULL, NULL), "parse NULL");
+	/* under a comma-decimal locale strtod would stop at the '.', this does not (when the system has one) */
+	const char *locs[] = {"de_DE.UTF-8", "de_DE", "fr_FR.UTF-8", "German_Germany.1252"};
+	for (size_t i = 0; i < sizeof(locs) / sizeof(locs[0]); i++)
+		if (setlocale(LC_NUMERIC, locs[i])) {
+			double v = 0;
+			CHECK(og_pad_parse_num("0.75", &v, NULL) && v == 0.75, "parse under %s: %g", locs[i], v);
+			printf("pad_parse_num: checked under %s (strtod gives %g)\n", locs[i], strtod("0.75", NULL));
+			break;
+		}
+	setlocale(LC_NUMERIC, "C");
+	printf("pad_parse_num: done\n");
+}
+
 int main(void)
 {
+	pad_parse_num();
 	pad_radial_deadzone();
 	pad_follow_and_home();
 	pad_empty_rests();

@@ -114,9 +114,10 @@ void og_pad_step(og_pad *p, float dt, og_pad_out *out)
 		     pole(dt, homing ? OG_PAD_HOME1_TAU : st > p->surge1 ? OG_PAD_SURGE_ATTACK : OG_PAD_SURGE_RELEASE);
 	p->mist1 += (mt - p->mist1) *
 		    pole(dt, homing ? OG_PAD_HOME1_TAU : mt > p->mist1 ? OG_PAD_MIST_ATTACK : OG_PAD_MIST_RELEASE);
-	float sa = pole(dt, homing ? OG_PAD_HOME1_TAU : OG_PAD_SMOOTH_TAU);
+	float sa = pole(dt, homing ? OG_PAD_HOME1_TAU : OG_PAD_SURGE_SMOOTH);
+	float ma = pole(dt, homing ? OG_PAD_HOME1_TAU : OG_PAD_SMOOTH_TAU);
 	p->surge += (p->surge1 - p->surge) * sa;
-	p->mist += (p->mist1 - p->mist) * sa;
+	p->mist += (p->mist1 - p->mist) * ma;
 	if (st == 0.0f && p->surge1 < SNAP1 && p->surge < SNAP1)
 		p->surge1 = p->surge = 0.0f;
 	if (mt == 0.0f && p->mist1 < SNAP1 && p->mist < SNAP1)
@@ -167,4 +168,57 @@ void og_pad_step(og_pad *p, float dt, og_pad_out *out)
 	p->out.flash = fl;
 	if (out)
 		*out = p->out;
+}
+
+int og_pad_parse_num(const char *p, double *out, const char **end)
+{
+	if (!p)
+		return 0;
+	const char *q = p;
+	int neg = 0, digits = 0;
+	if (*q == '-' || *q == '+')
+		neg = *q++ == '-';
+	double v = 0;
+	while (*q >= '0' && *q <= '9') {
+		v = v * 10 + (*q++ - '0');
+		digits++;
+	}
+	if (*q == '.') {
+		double f = 0, sc = 1;
+		q++;
+		while (*q >= '0' && *q <= '9') {
+			if (sc < 1e17) { /* past 17 digits nothing changes a double */
+				f = f * 10 + (*q - '0');
+				sc *= 10;
+			}
+			q++;
+			digits++;
+		}
+		v += f / sc;
+	}
+	if (!digits)
+		return 0;
+	if (*q == 'e' || *q == 'E') {
+		const char *e = q + 1;
+		int eneg = 0, ex = 0, ed = 0;
+		if (*e == '-' || *e == '+')
+			eneg = *e++ == '-';
+		while (*e >= '0' && *e <= '9') {
+			if (ex < 1000)
+				ex = ex * 10 + (*e - '0');
+			e++;
+			ed++;
+		}
+		if (ed) {
+			double m = 1;
+			for (int i = 0; i < ex && i < 400; i++)
+				m *= 10;
+			v = eneg ? v / m : v * m;
+			q = e;
+		}
+	}
+	*out = neg ? -v : v;
+	if (end)
+		*end = q;
+	return 1;
 }

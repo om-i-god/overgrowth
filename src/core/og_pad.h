@@ -49,11 +49,15 @@ typedef struct {
  * <= 5 %-per-step bound, so ~0.3 s is the fastest the no-jolt bound allows (0.12 s would need ~14 % per step) */
 #define OG_PAD_T90_SPEED 0.32f
 #define OG_PAD_HOME_TAU 0.14f    /* sticks home and Home, per pole (two poles: half way ~0.24 s, < 5 % at 0.75 s) */
-#define OG_PAD_SURGE_ATTACK 0.15f
-#define OG_PAD_SURGE_RELEASE 0.5f
+/* surge: the flight takes it as it is (og_world_drive adds no pole of its own), so these poles are its whole ease.
+ * A full press is paced by the rate bound: 1 -> 1 + 1.5 x 0.9 is ln 2.35 / OG_PAD_RATE_STEP = 17.9 steps, so 90 %
+ * at ~0.3 s; the poles are short so the bound, not they, sets the attack. Release: 90 % down in ~0.45 s. */
+#define OG_PAD_SURGE_ATTACK 0.04f
+#define OG_PAD_SURGE_RELEASE 0.2f
+#define OG_PAD_SURGE_SMOOTH 0.02f /* surge: the smoothing pole after attack / release */
 #define OG_PAD_MIST_ATTACK 0.3f
 #define OG_PAD_MIST_RELEASE 0.8f
-#define OG_PAD_SMOOTH_TAU 0.1f   /* surge / mist: the smoothing pole after attack / release */
+#define OG_PAD_SMOOTH_TAU 0.1f   /* mist: the smoothing pole after attack / release */
 #define OG_PAD_HOME1_TAU 0.1f    /* surge / mist during Home, both poles */
 #define OG_PAD_HOMESPD_TAU 0.1f  /* the speed bend during Home, per pole: the rate bound paces it (a glide at
                                   * OG_PAD_RATE_STEP) */
@@ -91,3 +95,8 @@ void og_pad_home(og_pad *p);
  * speed in the same frame, so the rate does not change. */
 void og_pad_rebase_speed(og_pad *p, float residual);
 void og_pad_step(og_pad *p, float dt, og_pad_out *out);
+
+/* a JSON number at p, read the same in every C locale (strtod reads "0.5" as 0 under a comma locale): an optional
+ * sign, digits, an optional '.' and digits, an optional exponent. Returns 1 and sets *out (and *end past it), or 0
+ * when p does not start with a number. Values past 1e300 read as inf. */
+int og_pad_parse_num(const char *p, double *out, const char **end);

@@ -89,7 +89,7 @@ typedef struct og_wstate {
 	og_pad_out pad;         /* the controller's eased bends this frame (og_world_init: rest, speed_mul 1): og_camera
 				 * offsets the camera (steer, look), og_frame the fog (mist) and shafts (bloom),
 				 * og_world_drive the rate (speed_mul, surge) and the lift (flash) */
-	float surge_e;          /* pad surge, eased like the music push (tau OG_PUSH_TAU) */
+	float surge_e;          /* pad surge this frame (og_pad's eased output, clamped 0..1) */
 } og_wstate;
 
 typedef struct og_cam {
@@ -201,6 +201,10 @@ void og_time_drift(og_wstate *s, float dt);
 int og_place_from_look(const char *look);
 const char *og_migrate_place(const char *look, long long autocycle_min);
 
+/* a random place for the controller's SELECT: xorshift32 on *rng (never 0), uniform over the places that are neither
+ * a nor b (either may be -1 or out of range = none; a == b excludes one) */
+int og_place_random(unsigned *rng, int a, int b);
+
 /* the place the world is heading to: the pending request, else the band's placeB, else the place (next/prev
  * and Journey-off start from here, so turning Journey off never grows a return trip) */
 int og_world_target(const og_wstate *s);
@@ -211,8 +215,11 @@ int og_world_target(const og_wstate *s);
  *   rate = OG_BASE x speed_e x (1 + 1.5 x music x push_eased x music_gate)
  *   lift follows flash x music (OG_LIFT_ATTACK up, OG_LIFT_RELEASE down); sway = 1 + gain x shimmer x music,
  *   eased. dt is clamped to 0..0.1; NaN inputs read as 0.
- * The pad (s->pad): surge eases into surge_e (tau OG_PUSH_TAU) and the push term is max(music x push_eased x
- * music_gate, surge_e) (surge is not music: neither Music nor Hold gates it); the target is multiplied by speed_mul
- * and clamped to [OG_PAD_RATE_MIN x BASE x speed_e, OG_PAD_RATE_MAX x BASE], under the same rate cap; the lift
- * follows max(flash x music, pad flash). With the pad at rest every value is the same as without it. */
+ * The pad (s->pad): surge_e = the pad's surge (og_pad eased it; no second pole) and the push term is max(music x
+ * push_eased x music_gate, surge_e) (surge is not music: neither Music nor Hold gates it); the target is multiplied
+ * by speed_mul and clamped to [OG_PAD_RATE_MIN x BASE x speed_e, OG_PAD_RATE_MAX x BASE], under the same rate cap;
+ * the lift follows max(flash x music, pad flash). With the pad at rest the drive is bit-identical to a run without
+ * a pad (unit-tested with memcmp). That is a statement about two runs of this code: the rate expression was
+ * reassociated when the pad came in (the push term is now 1.5 x max(music x push_eased x gate, surge_e)), so with
+ * music playing its last bits can differ from the code before the pad (v0.2.1), well under the parity bound. */
 void og_world_drive(og_wstate *s, float dt, float push, float flash, float shimmer, float music, int hold);

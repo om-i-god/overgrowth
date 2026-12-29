@@ -2906,7 +2906,7 @@ out:
 }
 
 /* gamepad: Overgrowth's own reader thread in the real libobs with no pad (macOS: its start / stop are looked up in
- * the bundle; Windows exports neither, so it passes with a note). A fake global pad_owner answers "" (free: asked at
+ * the bundle; Windows exports neither, so it prints SKIP). A fake global pad_owner answers "" (free: asked at
  * once and every 500 ms, SDL up) and then "recur" (the reader steps aside); stop joins at once, also mid-pump in 20
  * quick start / stop cycles. */
 static volatile long owner_calls;
@@ -2924,7 +2924,7 @@ static void case_gamepad(void)
 	void (*start)(void) = (void (*)(void))os_dlsym(obs_get_module_lib(og_mod), "og_gamepad_start");
 	void (*stop)(void) = (void (*)(void))os_dlsym(obs_get_module_lib(og_mod), "og_gamepad_stop");
 	if (!start || !stop) {
-		printf("PASS %s (the reader's start / stop are not exported here: not run)\n", c);
+		printf("SKIP %s (the reader's start / stop are not exported here: not run)\n", c);
 		return;
 	}
 	static int registered;
