@@ -96,6 +96,21 @@ song.
 A game controller can play Overgrowth. Every bend eases in and glides back when you let go, so nothing on
 screen jumps. Hits only flash the light.
 
+There are two ways the controller reaches Overgrowth:
+
+- **On its own.** Overgrowth reads the controller itself (SDL3, built into the plugin, so there is nothing
+  else to install). Plug in a controller any time, before or after OBS starts; the first one connected
+  plays, and a second one takes over if the first is unplugged. Buttons are read by position, so the face
+  buttons below are named by where they sit (the labels in brackets are an SN30 Pro's). SELECT and START
+  act when you let go of them; pressed together they do nothing.
+- **With Recur.** When Recur is loaded, Recur owns the controller and Overgrowth's own reader stays out of
+  the way, so a press never acts twice. SELECT + START moves the controller between Recur, Text Animation
+  and Overgrowth, and in Overgrowth's turn it plays Overgrowth with the same mapping.
+
+The controller plays the Overgrowth source in the program scene (in Studio Mode as well), or else the first
+Overgrowth source showing anywhere. When the controller is unplugged, when Recur takes it, or when the show
+moves to another Overgrowth source, the source it was playing lets go and every bend glides home.
+
 | Control | What it does |
 | --- | --- |
 | Left stick | **Steer**: the camera drifts sideways (about 2.5 units) and up or down (from just over the grass up to about 3 units over the canopy), and eases home when you let go |
@@ -106,10 +121,10 @@ screen jumps. Hits only flash the light.
 | D-pad ◀ ▶ | previous / next place (it grows in) |
 | D-pad ▲ ▼ | next / previous season |
 | L / R | previous / next weather |
-| A (right face) | **Flash**: a light hit, like a kick drum |
-| X (top face) | **Hold** on / off |
-| Y (left face) | **Light bloom**: the light shafts swell, then ease back over about a second |
-| B (bottom face) | **Home**: every bend glides back to rest (a control you are still holding waits until you let it go) |
+| Right face (A) | **Flash**: a light hit, like a kick drum |
+| Top face (X) | **Hold** on / off |
+| Left face (Y) | **Light bloom**: the light shafts swell, then ease back over about a second |
+| Bottom face (B) | **Home**: every bend glides back to rest (a control you are still holding waits until you let it go) |
 | SELECT | a random place (never the one you are in) |
 | START | Journey on / off |
 | L3 click | next time of day: dawn → day → golden → dusk → night → drift → dawn |
@@ -195,6 +210,12 @@ in headless Chrome and writes a side-by-side sheet to `out/parity.png`. `sh tool
 OpenGL golden frames in `tests/golden` that Windows CI compares its Direct3D frames with; run it after any
 intended change to the picture. The core alone builds without OBS:
 `cmake -S . -B build -DOVERGROWTH_BUILD_PLUGIN=OFF`.
+
+The game controller reader links SDL3 statically (`tools/fetch-deps.sh` builds it into `deps/sdl3`, the same
+SDL release as Recur) and obs-frontend-api. Without them, or with `-DOVERGROWTH_GAMEPAD=OFF`, the plugin
+builds and runs with no reader of its own (Recur can still play it). `build/og_pad_probe --seconds 10` lists
+the controllers SDL sees and prints their buttons and sticks, reading them off the main thread as the plugin
+does.
 
 `og_host_test <plugin> <out> budget` times the shader per place: the Draw alone at 480 x 270 and 640 x 360
 (the best of 8 batches of 60 frames; it fails when a place is over 7.5 ms at 480 x 270), and the whole

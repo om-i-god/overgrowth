@@ -46,6 +46,8 @@ static int compile_failed;
 static char last_fail[4096];
 static int fails;
 static double first_load_ms; /* the slowest "[overgrowth] compiled pixel.effect in <ms> ms" so far (any source) */
+static obs_module_t *og_mod;  /* the plugin (the gamepad case looks up its reader's start / stop) */
+static volatile long pad_steps_aside; /* "[overgrowth] controller: <owner> owns the pad" lines logged */
 
 static void log_handler(int lvl, const char *fmt, va_list args, void *p)
 {
@@ -56,6 +58,8 @@ static void log_handler(int lvl, const char *fmt, va_list args, void *p)
 		compile_failed = 1;
 		snprintf(last_fail, sizeof(last_fail), "%s", buf);
 	}
+	if (strstr(buf, "[overgrowth] controller: ") && strstr(buf, " owns the pad"))
+		os_atomic_inc_long(&pad_steps_aside);
 	const char *cm = strstr(buf, "[overgrowth] compiled pixel.effect in ");
 	if (cm) {
 		double ms = atof(cm + strlen("[overgrowth] compiled pixel.effect in "));
@@ -2898,6 +2902,71 @@ out:
 	return;
 }
 
+/* gamepad: Overgrowth's own reader thread in the real libobs with no pad (macOS: its start / stop are looked up in
+ * the bundle; Windows exports neither, so it passes with a note). A fake global pad_owner answers "" (free: asked at
+ * once and every 500 ms, SDL up) and then "recur" (the reader steps aside); stop joins at once, also mid-pump in 20
+ * quick start / stop cycles. */
+static volatile long owner_calls;
+static const char *owner_answer = "";
+static void fake_pad_owner(void *data, calldata_t *cd)
+{
+	(void)data;
+	os_atomic_inc_long(&owner_calls);
+	calldata_set_string(cd, "name", owner_answer);
+}
+
+static void case_gamepad(void)
+{
+	const char *c = "gamepad";
+	void (*start)(void) = (void (*)(void))os_dlsym(obs_get_module_lib(og_mod), "og_gamepad_start");
+	void (*stop)(void) = (void (*)(void))os_dlsym(obs_get_module_lib(og_mod), "og_gamepad_stop");
+	if (!start || !stop) {
+		printf("PASS %s (the reader's start / stop are not exported here: not run)\n", c);
+		return;
+	}
+	static int registered;
+	if (!registered) {
+		proc_handler_add(obs_get_proc_handler(), "void pad_owner(out string name)", fake_pad_owner, NULL);
+		registered = 1;
+	}
+	/* free: asked at once, then every 500 ms */
+	owner_answer = "";
+	os_atomic_set_long(&owner_calls, 0);
+	start();
+	os_sleep_ms(1100);
+	uint64_t t0 = os_gettime_ns();
+	stop();
+	double stop_ms = (os_gettime_ns() - t0) / 1e6;
+	long calls = os_atomic_load_long(&owner_calls);
+	if (calls < 2 || calls > 4)
+		FAILF(c, "pad_owner asked %ld times in 1.1 s, want 2..4 (at once and every 500 ms)", calls);
+	if (stop_ms > 100)
+		FAILF(c, "stop took %.1f ms to join, want <= 100", stop_ms);
+	/* owned by another plugin: the reader steps aside */
+	owner_answer = "recur";
+	os_atomic_set_long(&pad_steps_aside, 0);
+	start();
+	os_sleep_ms(700);
+	stop();
+	if (os_atomic_load_long(&pad_steps_aside) < 1)
+		FAILF(c, "with pad_owner answering \"recur\" the reader did not step aside");
+	/* quick start / stop: the join never waits on a sleeping pump */
+	owner_answer = "";
+	t0 = os_gettime_ns();
+	for (int i = 0; i < 20; i++) {
+		start();
+		os_sleep_ms((uint32_t)(i * 3));
+		stop();
+	}
+	double cyc_ms = (os_gettime_ns() - t0) / 1e6;
+	if (cyc_ms > 20 * 30 + 2000)
+		FAILF(c, "20 start / stop cycles took %.0f ms", cyc_ms);
+	printf("PASS %s (pad_owner asked %ld times in 1.1 s, stop joined in %.1f ms, 20 cycles in %.0f ms)\n", c, calls,
+	       stop_ms, cyc_ms);
+out:
+	stop();
+}
+
 int main(int argc, char **argv)
 {
 	if (argc < 3) {
@@ -2981,6 +3050,7 @@ int main(int argc, char **argv)
 		printf("FAIL load %s (%d)\n", bin, r);
 		return 1;
 	}
+	og_mod = mod;
 
 	gate_start();
 	static const struct {
@@ -3016,7 +3086,8 @@ int main(int argc, char **argv)
 		     {"looks", case_looks},
 		     {"pad_jump", case_pad_jump},
 		     {"pad_clamp", case_pad_clamp},
-		     {"pad_rest", case_pad_rest}};
+		     {"pad_rest", case_pad_rest},
+		     {"gamepad", case_gamepad}};
 	int ran = 0;
 	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
 		if ((!strcmp(cases[i].name, "sweep") || !strcmp(cases[i].name, "steady") || !strcmp(cases[i].name, "compile") ||

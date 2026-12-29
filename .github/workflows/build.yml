@@ -14,6 +14,7 @@ on:
 
 env:
   OBS_VERSION: "33.0.1"
+  SDL_TAG: "release-3.2.30"   # same as tools/fetch-deps.sh (and Recur)
 
 permissions:
   contents: write
@@ -32,7 +33,7 @@ jobs:
         shell: bash
         run: sh tools/fetch-deps.sh
 
-      - name: Fetch OBS for Windows (obs.dll, w32-pthreads.dll + runtime for the host test)
+      - name: Fetch OBS for Windows (obs.dll, obs-frontend-api.dll, w32-pthreads.dll + runtime for the host test)
         shell: pwsh
         run: |
           $v = $env:OBS_VERSION
@@ -42,25 +43,68 @@ jobs:
           if (-not $dll) { throw "obs.dll not found in the OBS zip" }
           "OBS_ROOT=$($dll.Directory.Parent.Parent.FullName)" | Out-File -Append $env:GITHUB_ENV
           "OBS_BIN=$($dll.Directory.FullName)" | Out-File -Append $env:GITHUB_ENV
-          if (-not (Test-Path (Join-Path $dll.Directory "w32-pthreads.dll"))) { throw "w32-pthreads.dll not found beside obs.dll" }
+          foreach ($n in "obs-frontend-api.dll", "w32-pthreads.dll") {
+            if (-not (Test-Path (Join-Path $dll.Directory $n))) { throw "$n not found beside obs.dll" }
+          }
 
-      - name: Import libraries for obs.dll and w32-pthreads.dll
+      - name: Import libraries for obs.dll, obs-frontend-api.dll and w32-pthreads.dll
         shell: pwsh
         run: |
           tools/make-obs-lib.ps1 -Dll "$env:OBS_BIN\obs.dll" -Out deps\obs.lib
+          tools/make-obs-lib.ps1 -Dll "$env:OBS_BIN\obs-frontend-api.dll" -Out deps\obs-frontend-api.lib -Library obs-frontend-api
           tools/make-obs-lib.ps1 -Dll "$env:OBS_BIN\w32-pthreads.dll" -Out deps\w32-pthreads.lib -Library w32-pthreads
+
+      - name: Cache SDL3 (static, gamepad only)
+        id: sdl3-cache
+        uses: actions/cache@v4
+        with:
+          path: deps/sdl3
+          key: sdl3-${{ env.SDL_TAG }}-msvc-x64-md-v1
+
+      - name: SDL3 (static, gamepad only; same tag as tools/fetch-deps.sh)
+        if: steps.sdl3-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          git clone -q --depth 1 --branch $env:SDL_TAG https://github.com/libsdl-org/SDL.git "$env:RUNNER_TEMP\SDL3-src"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # CMake's default dynamic CRT (/MD), the same runtime as the plugin
+          cmake -S "$env:RUNNER_TEMP\SDL3-src" -B "$env:RUNNER_TEMP\SDL3-build" -G "Visual Studio 17 2022" -A x64 `
+            -DCMAKE_INSTALL_PREFIX="$PWD\deps\sdl3" `
+            -DSDL_VIDEO=OFF -DSDL_AUDIO=OFF -DSDL_RENDER=OFF -DSDL_GPU=OFF -DSDL_CAMERA=OFF `
+            -DSDL_JOYSTICK=ON -DSDL_HIDAPI=ON -DSDL_HAPTIC=OFF -DSDL_SENSOR=OFF -DSDL_POWER=OFF `
+            -DSDL_DIALOG=OFF -DSDL_TEST_LIBRARY=OFF -DSDL_TESTS=OFF -DSDL_SHARED=OFF -DSDL_STATIC=ON
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build "$env:RUNNER_TEMP\SDL3-build" --config Release -- /m
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --install "$env:RUNNER_TEMP\SDL3-build" --config Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build (MSVC)
         shell: pwsh
         run: |
+          $sdl = Get-ChildItem -Recurse deps\sdl3 -Filter SDL3Config.cmake | Select-Object -First 1
+          if (-not $sdl) { throw "SDL3Config.cmake not found under deps\sdl3" }
           cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DOBS_LIB="$PWD\deps\obs.lib" `
-            -DPTHREADS_LIB="$PWD\deps\w32-pthreads.lib"
+            -DPTHREADS_LIB="$PWD\deps\w32-pthreads.lib" -DFRONTEND_LIB="$PWD\deps\obs-frontend-api.lib" `
+            -DSDL3_DIR="$($sdl.Directory.FullName)"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build build --config Release -- /m
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not (Test-Path build\stage\overgrowth\overgrowth.dll)) { throw "overgrowth.dll was not staged" }
           if (-not (Test-Path build\Release\og_host_test.exe)) { throw "og_host_test.exe was not built" }
           dumpbin /nologo /dependents build\stage\overgrowth\overgrowth.dll
+          # the game controller is built in: the dll imports obs-frontend-api (SDL3 is static, no SDL3.dll)
+          $deps = dumpbin /nologo /dependents build\stage\overgrowth\overgrowth.dll | Out-String
+          if ($deps -notmatch "obs-frontend-api.dll") { throw "overgrowth.dll does not import obs-frontend-api.dll (game controller not built?)" }
+          if ($deps -match "SDL3.dll") { throw "overgrowth.dll imports SDL3.dll (SDL3 must be static)" }
+          if (-not (Test-Path build\Release\og_pad_probe.exe)) { throw "og_pad_probe.exe was not built (SDL3 not found?)" }
+
+      - name: og_pad_probe (no pad on the runner; must start, list 0 pads and exit 0)
+        shell: pwsh
+        timeout-minutes: 2
+        run: |
+          build\Release\og_pad_probe.exe --seconds 2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Core tests
         shell: pwsh

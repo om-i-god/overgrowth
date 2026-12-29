@@ -42,6 +42,7 @@ endfunction()
 og_test(audio)
 og_test(world)
 og_test(pad)
+og_test(gamepad_logic)
 
 # og_obs_module(<target> <data dir> <sources...>): an OBS plugin module linked against og_core.
 # macOS: <target>.plugin bundle with <data dir> in Contents/Resources. Windows: <target>.dll staged as
@@ -103,6 +104,7 @@ if(OVERGROWTH_BUILD_PLUGIN AND WIN32)
   set(OBS_SRC "${CMAKE_SOURCE_DIR}/deps/obs-studio" CACHE PATH "obs-studio source (headers)")
   set(OBS_LIB "" CACHE FILEPATH "import library for obs.dll")
   set(PTHREADS_LIB "" CACHE FILEPATH "import library for w32-pthreads.dll")
+  set(FRONTEND_LIB "" CACHE FILEPATH "import library for obs-frontend-api.dll (the game controller reader)")
   if(EXISTS "${OBS_SRC}/libobs/obs-module.h" AND EXISTS "${OBS_LIB}" AND EXISTS "${PTHREADS_LIB}")
     set(GEN_INC "${CMAKE_BINARY_DIR}/generated")
     file(WRITE "${GEN_INC}/obsconfig.h"
@@ -119,6 +121,43 @@ endif()
 if(OG_OBS_OK)
   file(GLOB OG_OBS_SRC CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/src/obs/*.c")
   og_obs_module(overgrowth data ${OG_OBS_SRC})
+endif()
+
+# Game controller: Overgrowth's own reader (src/obs/og_gamepad.c), static SDL3 (gamepad/joystick/HIDAPI only, the
+# same pinned tag as Recur) plus obs-frontend-api (it starts on FINISHED_LOADING). macOS: deps/sdl3 from
+# tools/fetch-deps.sh; Windows: -DSDL3_DIR=<sdl3 install>/cmake and -DFRONTEND_LIB=<obs-frontend-api.lib> (CI builds
+# and makes them). Without them the plugin builds, loads and runs with no reader (Recur's hand-off still plays it).
+option(OVERGROWTH_GAMEPAD "Game controller reader (static SDL3 + obs-frontend-api)" ON)
+set(OG_SDL_OK OFF)
+if(OVERGROWTH_GAMEPAD)
+  # an explicit -DSDL3_DIR wins over the search path
+  find_package(SDL3 CONFIG COMPONENTS SDL3-static PATHS "${CMAKE_SOURCE_DIR}/deps/sdl3" NO_DEFAULT_PATH)
+  if(SDL3_FOUND AND TARGET SDL3::SDL3-static)
+    set(OG_SDL_OK ON)
+  else()
+    message(STATUS "Overgrowth: SDL3 not found (run tools/fetch-deps.sh, or -DSDL3_DIR=...) — building without the game controller")
+  endif()
+else()
+  message(STATUS "Overgrowth: game controller off (OVERGROWTH_GAMEPAD=OFF)")
+endif()
+if(OG_OBS_OK AND OG_SDL_OK)
+  if(APPLE)
+    set(FRONTEND_LIB "${OBS_APP}/Contents/Frameworks/obs-frontend-api.dylib")
+  endif()
+  if(EXISTS "${FRONTEND_LIB}" AND EXISTS "${OBS_SRC}/frontend/api/obs-frontend-api.h")
+    target_compile_definitions(overgrowth PRIVATE OG_HAVE_GAMEPAD=1)
+    target_include_directories(overgrowth PRIVATE "${OBS_SRC}/frontend/api")
+    target_link_libraries(overgrowth PRIVATE SDL3::SDL3-static "${FRONTEND_LIB}")
+    message(STATUS "Overgrowth: game controller on (SDL ${SDL3_VERSION}, static)")
+  else()
+    message(STATUS "Overgrowth: obs-frontend-api not found (${OBS_SRC}/frontend/api from tools/fetch-deps.sh; Windows: "
+      "-DFRONTEND_LIB=<obs-frontend-api.lib>) — building without the game controller")
+  endif()
+endif()
+if(OG_SDL_OK)
+  # og_pad_probe: the pads SDL sees, read from a non-main thread as the plugin reads them (diagnostics, no OBS)
+  add_executable(og_pad_probe tools/og_pad_probe.c)
+  target_link_libraries(og_pad_probe PRIVATE SDL3::SDL3-static Threads::Threads)
 endif()
 
 # headless OBS host test: loads the plugin into the real libobs with a throwaway config and renders frames
