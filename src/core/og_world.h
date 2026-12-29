@@ -63,6 +63,9 @@ typedef struct og_wstate {
 	float rate;             /* flight rate this step, u/s (speed_eff) */
 	float lift;             /* kick light lift, ramp steps 0..1 (shader LIFT) */
 	float sway;             /* sway amplitude scale, 1 at rest (shader SWAY) */
+	int pnight_on;          /* 1: birds, butterflies and fireflies follow pnight (the plugin's eased night, Drift)
+				 * instead of the snapped night flag; 0 (og_world_init): the reference's flag */
+	float pnight;           /* 0..1: each of those thins out / fills in by its id's key against this weight */
 	int ref_water_step;     /* 1: centerY's water/sea step snaps on the blended params, as the reference does
 				 * (fixture tests only). 0 (og_world_init): eased across a band, no horizon jolt */
 } og_wstate;

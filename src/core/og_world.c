@@ -708,6 +708,9 @@ static double hsh(double a, double b)
 	return r / 4294967296.0;
 }
 
+/* a particle's place in the night thin-out / fill-in order (golden-ratio keys over its spawn id, [0, 1)) */
+static double night_key(int id) { return fmod((id + 1) * 0.6180339887498949 + .5, 1.0); }
+
 typedef struct pctx {
 	const og_cam *cam;
 	double cy, sy, F, w, h, hzp;
@@ -758,13 +761,26 @@ int og_particles_ids(const og_wstate *st, const og_cam *cam, int w, int h, float
 	const double T = st->T;
 	double p[OG_NPARAM][4];
 	p_at(st, cam->z + 8, pa, pb, p);
-	int night = tp.night > .5;
+	/* the night weight: the reference's snapped flag, or the plugin's eased night (Drift), against which each
+	 * bird and butterfly thins out (its key < nw: gone) and each firefly fills in (key < nw: there). At 0 or
+	 * 1 the set is the reference's. */
+	double nw = st->pnight_on ? (st->pnight > 1 ? 1 : (st->pnight > 0 ? st->pnight : 0)) : (tp.night > .5 ? 1 : 0);
+	/* fireflies also come out at dusk (2.6..3.9); with the eased night that window's edges ease too (over 0.05
+	 * of time, 3.5 s of Drift) */
+	double dusk = st->time > 2.6 && st->time < 3.9 ? 1 : 0;
+	if (st->pnight_on) {
+		double a = (st->time - 2.6) / .05, b = (3.9 - st->time) / .05;
+		a = a < 0 ? 0 : (a > 1 ? 1 : a);
+		b = b < 0 ? 0 : (b > 1 ? 1 : b);
+		dusk = a < b ? a : b;
+	}
+	double ffw = nw > dusk ? nw : dusk;
 	double scl = og_particle_scl(h);
 	/* Petals: butterflies and fireflies leave OG_PETAL_RESERVE slots for the petals pushed last */
 	int lim = st->weather == 4 ? OG_NPART - OG_PETAL_RESERVE : OG_NPART;
 	double pr[3];
 	/* birds: flocks crossing the sky */
-	if (!night && st->weather != 2) {
+	if (nw < 1 && st->weather != 2) {
 		for (int f = 0; f < 2; f++) {
 			double per = 34 + f * 13, ph = (T + f * 17) / per, n = floor(ph), q = ph - n;
 			if (hsh(n, f) < .75) {
@@ -777,6 +793,8 @@ int og_particles_ids(const og_wstate *st, const og_cam *cam, int w, int h, float
 					static const int frs[4] = {0, 1, 2, 1};
 					int fr = frs[(int)fmod(floor(T * 7 + k * 1.3), 4)];
 					int gull = p[9][0] > .5;
+					if (night_key(f * 4 + k) < nw)
+						continue;
 					push_id(&C, f * 4 + k, sx, syy, 1e8, 0, fr, gull ? 20 : 23, gull ? 5 : 0, big ? scl : 1);
 				}
 			}
@@ -785,7 +803,7 @@ int og_particles_ids(const og_wstate *st, const og_cam *cam, int w, int h, float
 	const double span = 24;
 	/* butterflies near flowers */
 	double flw = p[1][3];
-	if (!night && st->season != 3 && st->weather != 2 && flw > .2) {
+	if (nw < 1 && st->season != 3 && st->weather != 2 && flw > .2) {
 		for (int k = 0; k < 8; k++) {
 			double base = hsh(k, 1) * span;
 			double m = floor((cam->z + 1.5 - base) / span);
@@ -795,13 +813,17 @@ int og_particles_ids(const og_wstate *st, const og_cam *cam, int w, int h, float
 			double x = path_x(z) + side * (.5 + 2.5 * hsh(m, k + 20)) + .3 * sin(T * .7 + k);
 			double y = center_y(st, z, pa, pb) + .25 + .5 * hsh(m, k + 40) + .12 * sin(T * 2.3 + k) +
 				   .05 * sin(T * 9 + k);
+			if (night_key(100 + k) < nw)
+				continue;
 			if (proj(&C, x, y, z, pr) && pr[2] < 18 && C.n < lim)
 				push_id(&C, 100 + k, pr[0], pr[1], pr[2], 1, fmod(floor(T * 8 + k), 2), 0, 0, pr[2] < 4 ? 2 * scl : scl);
 		}
 	}
 	/* fireflies */
-	if (tp.night > .5 || (st->time > 2.6 && st->time < 3.9)) {
+	if (ffw > 0) {
 		for (int k = 0; k < 16; k++) {
+			if (!(night_key(200 + k) < ffw))
+				continue;
 			double sp2 = 18, base = hsh(k, 2) * sp2;
 			double m = floor((cam->z + 1 - base) / sp2);
 			double z = base + (m + 1) * sp2 + .4 * sin(T * .3 + k);

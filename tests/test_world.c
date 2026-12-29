@@ -631,6 +631,71 @@ static void band_no_jolt(void)
 
 /* ---- particle cross-fade over a glide ----------------------------------------------------------------- */
 
+/* particles_night_fade: Drift's eased night (pnight) thins the birds out and fills the fireflies in by id
+ * instead of swapping the whole set at the reference's night flip. Meadow by day: at weights 0, .5, 1 the bird
+ * count is max, between, 0 and the fireflies the reverse; the ends are exactly the reference's sets (the
+ * snapped flag at day, and at night). */
+static int count_type(const float pt[OG_NPART][4], int n, int type)
+{
+	int c = 0;
+	for (int i = 0; i < n; i++)
+		c += (int)pt[i][3] == type;
+	return c;
+}
+
+static void particles_night_fade(void)
+{
+	og_wstate s;
+	og_world_init(&s, 1);
+	s.place = s.placeB = 6;
+	s.time = 1;
+	static float pt[OG_NPART][4], pf[OG_NPART][4], rpt[OG_NPART][4], rpf[OG_NPART][4];
+	float pa[OG_NPARAM][4], pb[OG_NPARAM][4];
+	int found = 0;
+	for (double T = 0; T < 400 && !found; T += 0.5) {
+		s.T = T;
+		s.camZ = 300 + T * OG_BASE;
+		og_world_params(&s, pa, pb);
+		og_cam c = og_camera(&s, pa, pb);
+		int bird[3], fly[3];
+		static const float W[3] = {0.0f, 0.5f, 1.0f};
+		for (int k = 0; k < 3; k++) {
+			s.pnight_on = 1;
+			s.pnight = W[k];
+			int n = og_particles(&s, &c, 480, 270, 243, 120, pt, pf);
+			bird[k] = count_type((const float(*)[4])pt, n, 0);
+			fly[k] = count_type((const float(*)[4])pt, n, 2);
+		}
+		if (bird[0] < 4 || fly[2] < 4)
+			continue; /* a frame with a flock in the sky and fireflies near */
+		found = 1;
+		printf("particles_night_fade: meadow T %g, birds at night 0/.5/1: %d %d %d, fireflies %d %d %d\n", T, bird[0],
+		       bird[1], bird[2], fly[0], fly[1], fly[2]);
+		CHECK(bird[0] > bird[1] && bird[1] > bird[2] && bird[2] == 0, "T %g birds at night 0/.5/1: %d %d %d", T,
+		      bird[0], bird[1], bird[2]);
+		CHECK(fly[0] == 0 && fly[0] < fly[1] && fly[1] < fly[2], "T %g fireflies at night 0/.5/1: %d %d %d", T,
+		      fly[0], fly[1], fly[2]);
+		/* the ends are the reference's sets: weight 0 by day = the flag off, weight 1 at night = the flag on */
+		s.pnight_on = 1;
+		s.pnight = 0;
+		int n = og_particles(&s, &c, 480, 270, 243, 120, pt, pf);
+		s.pnight_on = 0;
+		int rn = og_particles(&s, &c, 480, 270, 243, 120, rpt, rpf);
+		CHECK(n == rn && !memcmp(pt, rpt, sizeof(float) * 4 * n) && !memcmp(pf, rpf, sizeof(float) * 4 * n),
+		      "weight 0 by day = the reference's set (%d vs %d)", n, rn);
+		s.time = 4;
+		s.pnight_on = 1;
+		s.pnight = 1;
+		n = og_particles(&s, &c, 480, 270, 243, 120, pt, pf);
+		s.pnight_on = 0;
+		rn = og_particles(&s, &c, 480, 270, 243, 120, rpt, rpf);
+		CHECK(n == rn && !memcmp(pt, rpt, sizeof(float) * 4 * n) && !memcmp(pf, rpf, sizeof(float) * 4 * n),
+		      "weight 1 at night = the reference's set (%d vs %d)", n, rn);
+		s.time = 1;
+	}
+	CHECK(found, "no meadow frame with a flock and fireflies near");
+}
+
 static void particles_crossfade(void)
 {
 	/* clear -> petals in spring on the meadow at golden: the two sets differ (petals) and share some (birds) */
@@ -915,6 +980,7 @@ int main(void)
 	drift_continuity();
 	band_no_jolt();
 	particles_crossfade();
+	particles_night_fade();
 	journey_off_target();
 	migrate_look();
 	audio_mapping();

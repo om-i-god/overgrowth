@@ -88,6 +88,7 @@ struct og_source {
 		int place, placeB, pending, target, journey, season, weather, w, h, iw, ih, frozen;
 		double band0, band1, camZ, T;
 		float time, rate, lift, sway, glide;
+		int nbf; /* the last drawn frame's on-screen birds and fireflies (tests: og_state "nbf") */
 	} pub;
 	volatile long width, height;    /* get_width/get_height, any thread */
 	volatile long iwidth, iheight;  /* pixel size, any thread */
@@ -102,11 +103,11 @@ struct og_source {
 	int applied; /* the last `want` handed to the world */
 	int a_time, a_season, a_weather; /* the time / season / weather settings applied (a_time -1 = none yet) */
 	float glide;                     /* 0..1 since the last time / season / weather change, 1 = idle */
-	og_glide_part from;              /* a change during a glide: the frame shown when it came (frozen) */
-	int from_frozen;                 /* 1: glide from `from`; 0: from from_state's frame, computed live */
-	og_wstate from_state;            /* the world's time / season / weather before the change (particles) */
-	og_glide_part last;              /* the last frame's glide part */
-	int have_last;
+	og_wstate from_state;            /* the world's time / season / weather before the change: the glide's start,
+					  * recomputed on the live camera every frame */
+	int from_drift;                  /* the old time setting was Drift: its stars and azimuth were the eased ones */
+	float from_night, from_az;       /* night_e / az_e when the glide started */
+	int have_last;                   /* a frame has been built (before that a change applies at once) */
 	float night_e;  /* the uploaded night (stars, glow) */
 	float az_e;     /* the uploaded sun / moon azimuth (Drift eases it, unwrapped) */
 	float dt_last;  /* the last tick's dt (night easing in render) */
@@ -353,11 +354,12 @@ static void og_proc_state(void *data, calldata_t *cd)
 	dstr_printf(&j,
 		    "{\"place\":%d,\"placeB\":%d,\"band\":[%.6f,%.6f],\"band_active\":%d,\"pending\":%d,\"journey\":%d,"
 		    "\"time\":%.6f,\"season\":%d,\"weather\":%d,\"camZ\":%.6f,\"T\":%.6f,\"speed_eff\":%.6f,"
-		    "\"lift\":%.6f,\"sway\":%.6f,\"glide\":%.6f,\"frozen\":%d,\"w\":%d,\"h\":%d,\"iw\":%d,\"ih\":%d}",
+		    "\"lift\":%.6f,\"sway\":%.6f,\"glide\":%.6f,\"frozen\":%d,\"w\":%d,\"h\":%d,\"iw\":%d,\"ih\":%d,"
+		    "\"nbf\":%d}",
 		    f->pub.place, f->pub.placeB, f->pub.band0, f->pub.band1, f->pub.band0 < OG_BAND_NONE ? 1 : 0,
 		    f->pub.pending, f->pub.journey, (double)f->pub.time, f->pub.season, f->pub.weather, f->pub.camZ,
 		    f->pub.T, (double)f->pub.rate, (double)f->pub.lift, (double)f->pub.sway, (double)f->pub.glide,
-		    f->pub.frozen, f->pub.w, f->pub.h, f->pub.iw, f->pub.ih);
+		    f->pub.frozen, f->pub.w, f->pub.h, f->pub.iw, f->pub.ih, f->pub.nbf);
 	pthread_mutex_unlock(&f->mu);
 	calldata_set_string(cd, "json", j.array);
 	dstr_free(&j);
@@ -618,16 +620,15 @@ static void og_glide_take(og_glide_part *g, const og_pixel_frame *fr)
 	g->ray = fr->u.ray;
 }
 
-/* a time / season / weather setting changed: glide from the frame on screen. Idle: from the old settings'
- * frame, recomputed every frame on the live camera (so it never goes stale, hidden or not). During a glide:
- * from the mixed frame on screen, frozen (it has no settings to recompute it from). */
+/* a time / season / weather setting changed (idle: a change during a glide waits for it, see og_tick): glide
+ * from the old settings' frame, recomputed every frame on the live camera (so it never goes stale, hidden or
+ * not), with the stars and azimuth that were on screen */
 static void og_glide_start(og_source *f)
 {
-	f->from_frozen = f->glide < 1.0f && f->have_last;
-	if (f->from_frozen)
-		f->from = f->last;
-	else
-		f->from_state = f->world;
+	f->from_state = f->world;
+	f->from_drift = f->a_time == OG_TIME_DRIFT;
+	f->from_night = f->night_e;
+	f->from_az = f->az_e;
 	if (f->have_last)
 		f->glide = 0.0f;
 }
@@ -710,8 +711,10 @@ static void og_tick(void *data, float seconds)
 		}
 	}
 
-	/* time / season / weather settings: glide to the new values */
-	if (p.time != f->a_time || p.season != f->a_season || p.weather != f->a_weather) {
+	/* time / season / weather settings: glide to the new values. A change during a glide is pending (latest
+	 * wins: the settings simply differ from a_*) and starts the tick after the glide ends, from the settings
+	 * then fully on screen: the per-object dissolve (SEG) cannot restart from a mixed frame. */
+	if ((p.time != f->a_time || p.season != f->a_season || p.weather != f->a_weather) && !(f->glide < 1.0f)) {
 		og_glide_start(f);
 		if (p.time != f->a_time && p.time != OG_TIME_DRIFT)
 			s->time = (float)p.time; /* Drift carries on from the time on screen */
@@ -756,6 +759,9 @@ static void og_tick(void *data, float seconds)
 		f->night_e = tb.night;
 	if (!isfinite(f->az_e))
 		f->az_e = tb.az;
+	/* Drift: the birds, butterflies and fireflies follow the eased night (og_particles' pnight) */
+	s->pnight_on = f->a_time == OG_TIME_DRIFT && !f->frozen;
+	s->pnight = f->night_e;
 
 	f->tick_seq++;
 	og_publish(f);
@@ -780,21 +786,24 @@ static void og_build_frame(og_source *f, int iw, int ih)
 	}
 	if (f->glide < 1.0f) {
 		float g = f->glide, w = g * g * (3.0f - 2.0f * g);
-		/* the old settings on the live camera: the glide's start (unless frozen) and the particles' old set */
+		/* the old settings on the live camera: the glide's start and the particles' old set. Its stars, glow
+		 * and azimuth are what was on screen: Drift's eased ones (still easing while Drift runs on, as they
+		 * were when it started if the new time is fixed), or a fixed time's own (= from_night / from_az). */
+		int live_e = f->from_drift && f->a_time == OG_TIME_DRIFT && !f->frozen;
+		float nb = live_e ? f->night_e : f->from_night, azb = live_e ? f->az_e : f->from_az;
 		og_wstate ps = f->world;
 		ps.time = f->from_state.time;
 		ps.season = f->from_state.season;
 		ps.weather = f->from_state.weather;
+		ps.pnight_on = f->from_drift;
+		ps.pnight = nb;
 		og_pixel_compute(&ps, iw, ih, &f->frame_b);
+		f->frame_b.u.sun[0] = azb;
+		f->frame_b.u.sun[2] = nb;
+		f->frame_b.u.xtra[2] = f->frame_b.u.glow_w * nb;
 		og_glide_part live;
-		const og_glide_part *a = &f->from;
-		if (!f->from_frozen) {
-			og_tblend tb;
-			og_time_blend(ps.time, &tb);
-			f->frame_b.u.xtra[2] = f->frame_b.u.glow_w * tb.night;
-			og_glide_take(&live, &f->frame_b);
-			a = &live;
-		}
+		og_glide_take(&live, &f->frame_b);
+		const og_glide_part *a = &live;
 		for (int i = 0; i < OG_NRAMPS * OG_RAMP; i++)
 			for (int c = 0; c < 3; c++)
 				fr->pal[i][c] = lerpf(a->pal[i][c], fr->pal[i][c], w);
@@ -824,10 +833,16 @@ static void og_build_frame(og_source *f, int iw, int ih)
 		fr->u.fog[1] = lerpf(a->fog[1], fr->u.fog[1], w);
 		fr->u.ray = lerpf(a->ray, fr->u.ray, w);
 	}
-	og_glide_take(&f->last, fr);
 	f->have_last = 1;
 	fr->lift = f->world.lift;
 	fr->sway = f->world.sway;
+	int nbf = 0;
+	for (int i = 0; i < fr->np && i < OG_NPART; i++)
+		nbf += (fr->pt[i][3] == 0.0f || fr->pt[i][3] == 2.0f) && fr->pt[i][0] >= 0.0f && fr->pt[i][0] < (float)iw &&
+		       fr->pt[i][1] >= 0.0f && fr->pt[i][1] < (float)ih;
+	pthread_mutex_lock(&f->mu);
+	f->pub.nbf = nbf;
+	pthread_mutex_unlock(&f->mu);
 }
 
 static void og_render(void *data, gs_effect_t *unused)

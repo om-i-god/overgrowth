@@ -355,8 +355,8 @@ static void set_str(obs_source_t *s, const char *k, const char *v)
 
 /* og_state, parsed */
 typedef struct og_state {
-	int place, placeB, band_active, pending, journey, season, weather, frozen, w, h, iw, ih;
-	double band0, band1, time, camZ, T, speed_eff, lift;
+	int place, placeB, band_active, pending, journey, season, weather, frozen, w, h, iw, ih, nbf;
+	double band0, band1, time, camZ, T, speed_eff, lift, glide;
 } og_state;
 
 static double json_num(const char *j, const char *key, double dflt)
@@ -401,6 +401,8 @@ static og_state get_state(obs_source_t *s)
 		r.h = (int)json_num(j, "h", 0);
 		r.iw = (int)json_num(j, "iw", 0);
 		r.ih = (int)json_num(j, "ih", 0);
+		r.nbf = (int)json_num(j, "nbf", -1);
+		r.glide = json_num(j, "glide", -1);
 	}
 	calldata_free(&cd);
 	return r;
@@ -1195,6 +1197,211 @@ static void case_drift_rt(void)
 		}
 	if (bad)
 		FAILF(c, "%d of 4 jump: %s", bad, why);
+	printf("PASS %s\n", c);
+out:
+	return;
+}
+
+/* glide_chain: old_growth / mushroom / cypress (day, summer, clear), pinned at t = 10: season -> winter, a second
+ * later weather -> snow, a second after that time -> night, while the first glide still runs. Over 8 s no tile's
+ * largest one-frame step is over JUMP_SHARE of its path (a change during a glide waits for it, then glides from
+ * what is on screen), and the last frame is the frame of a source set straight to winter / snow / night
+ * (mean diff <= CHAIN_END_DIFF). */
+#define CHAIN_END_DIFF 0.003
+static void case_glide_chain(void)
+{
+	const char *c = "glide_chain";
+	static const int PL[3] = {0, 17, 3};
+	int bad = 0;
+	char why[1024] = "";
+	for (int pi = 0; pi < 3; pi++) {
+		obs_source_t *s = make_source("og_gchain", place_id(PL[pi]), NULL);
+		static jumps j;
+		memset(&j, 0, sizeof(j));
+		for (int n = 1; n <= 20; n++) {
+			view(s, "{\"t\":10}");
+			frame f = step(s, n == 20, NULL);
+			if (n == 20)
+				jumps_frame(&j, f, 0);
+			else
+				frame_free(&f);
+		}
+		set_str(s, "season", "winter");
+		int snap = getenv("OG_JUMP_SNAP") ? atoi(getenv("OG_JUMP_SNAP")) : -1; /* writes frames snap-1, snap */
+		int idle = 0, second = 0; /* idle frames between the first glide's end and the pending one's start */
+		for (int n = 1; n <= 480; n++) {
+			if (n == 61)
+				set_str(s, "weather", "snow");
+			if (n == 121)
+				set_str(s, "time", "night");
+			view(s, "{\"t\":10}");
+			frame f = step(s, 1, NULL);
+			if (n == snap || n == snap - 1) {
+				char nm[96];
+				snprintf(nm, sizeof(nm), "jump_chain_%s_%d", place_id(PL[pi]), n);
+				write_ppm(&f, nm);
+			}
+			jumps_frame(&j, f, n);
+			double g = get_state(s).glide;
+			if (!second && n > 1 && g >= 1.0)
+				idle++;
+			else if (idle && g < 1.0 && !second)
+				second = n;
+		}
+		obs_data_t *x = obs_data_create();
+		obs_data_set_string(x, "season", "winter");
+		obs_data_set_string(x, "weather", "snow");
+		obs_data_set_string(x, "time", "night");
+		obs_source_t *r = make_source("og_gchain_ref", place_id(PL[pi]), x);
+		obs_data_release(x);
+		frame rf = {0};
+		for (int n = 1; n <= 20; n++) {
+			frame_free(&rf);
+			view(r, "{\"t\":10}");
+			rf = step(r, n == 20, NULL);
+		}
+		double end = frame_diff(&j.prev, &rf);
+		frame_free(&rf);
+		obs_source_release(r);
+		double st, pa;
+		int at;
+		double sh = jumps_share(&j, &st, &pa, &at);
+		/* the pending change starts within a frame of the first glide's end */
+		int ok = sh <= JUMP_SHARE && end >= 0 && end <= CHAIN_END_DIFF && second > 0 && idle <= 1;
+		printf("  %-10s winter, snow, night 1 s apart: worst share %.3f (tile step %.4f of path %.4f, frame %3d; limit "
+		       "%.2f), end diff %.4f (limit %.3f), pending glide from frame %d after %d idle  %s\n",
+		       place_id(PL[pi]), sh, st, pa, at, JUMP_SHARE, end, CHAIN_END_DIFF, second, idle, ok ? "ok" : "OVER");
+		if (!ok) {
+			bad++;
+			size_t l = strlen(why);
+			snprintf(why + l, sizeof(why) - l, "%s%s", bad > 1 ? "; " : "", place_id(PL[pi]));
+		}
+		frame_free(&j.prev);
+		obs_source_release(s);
+	}
+	if (bad)
+		FAILF(c, "%d of 3 chained glides jump or end elsewhere: %s", bad, why);
+	printf("PASS %s\n", c);
+out:
+	return;
+}
+
+/* glide_drift: Drift as drift_rt (dunes, mushroom; from 0.05 before 3.5 and 4.5, pinned at t = 10), and a second
+ * after the midpoint weather -> rain: the glide starts from the eased stars, glow and azimuth on screen, not the
+ * reference's snapped ones. 7 s; no tile's largest one-frame step over JUMP_SHARE of its path. */
+static void case_glide_drift(void)
+{
+	const char *c = "glide_drift";
+	static const int PL[2] = {17, 13};
+	static const double AT[2] = {3.5, 4.5};
+	int bad = 0;
+	char why[512] = "";
+	for (int pi = 0; pi < 2; pi++)
+		for (int ai = 0; ai < 2; ai++) {
+			obs_data_t *x = obs_data_create();
+			obs_data_set_string(x, "time", "drift");
+			obs_source_t *s = make_source("og_gdrift", place_id(PL[pi]), x);
+			obs_data_release(x);
+			view(s, "{\"time\":%.4f,\"t\":10}", AT[ai] - 0.05);
+			static jumps j;
+			memset(&j, 0, sizeof(j));
+			for (int n = 1; n <= 20; n++) {
+				view(s, "{\"t\":10}");
+				frame f = step(s, n == 20, NULL);
+				if (n == 20)
+					jumps_frame(&j, f, 0);
+				else
+					frame_free(&f);
+			}
+			int snap = getenv("OG_JUMP_SNAP") ? atoi(getenv("OG_JUMP_SNAP")) : -1; /* writes frames snap-1, snap */
+			int crossed = -1, changed = -1;
+			for (int n = 1; n <= 420; n++) {
+				if (crossed > 0 && n == crossed + 60) {
+					set_str(s, "weather", "rain");
+					changed = n;
+				}
+				view(s, "{\"t\":10}");
+				frame f = step(s, 1, NULL);
+				if (n == snap || n == snap - 1) {
+					char nm[96];
+					snprintf(nm, sizeof(nm), "jump_gdrift_%s_%.1f_%d", place_id(PL[pi]), AT[ai], n);
+					write_ppm(&f, nm);
+				}
+				jumps_frame(&j, f, n);
+				if (crossed < 0 && get_state(s).time > AT[ai])
+					crossed = n;
+			}
+			double st, pa;
+			int at;
+			double sh = jumps_share(&j, &st, &pa, &at);
+			int ok = sh <= JUMP_SHARE && changed > 0;
+			printf("  %-9s through %.1f, rain at frame %d: worst share %.3f (tile step %.4f of path %.4f, frame %3d; "
+			       "limit %.2f)  %s\n", place_id(PL[pi]), AT[ai], changed, sh, st, pa, at, JUMP_SHARE, ok ? "ok" : "OVER");
+			if (!ok) {
+				bad++;
+				size_t l = strlen(why);
+				snprintf(why + l, sizeof(why) - l, "%s%s at %.1f", bad > 1 ? "; " : "", place_id(PL[pi]), AT[ai]);
+			}
+			frame_free(&j.prev);
+			obs_source_release(s);
+		}
+	if (bad)
+		FAILF(c, "%d of 4 jump: %s", bad, why);
+	printf("PASS %s\n", c);
+out:
+	return;
+}
+
+/* drift_birds: Drift on meadow (clear), flying at real speed (not pinned) from 0.05 before 3.5 and 4.5 for 7 s:
+ * the on-screen birds and fireflies the source drew (og_state "nbf") never change by more than BIRDS_STEP of
+ * the run's largest count in one frame: they thin out and fill in with the eased night. */
+#define BIRDS_STEP 0.25
+static void case_drift_birds(void)
+{
+	const char *c = "drift_birds";
+	static const double AT[2] = {3.5, 4.5};
+	int bad = 0;
+	char why[256] = "";
+	for (int ai = 0; ai < 2; ai++) {
+		obs_data_t *x = obs_data_create();
+		obs_data_set_string(x, "time", "drift");
+		obs_data_set_string(x, "weather", "clear");
+		obs_source_t *s = make_source("og_dbirds", place_id(6), x);
+		obs_data_release(x);
+		view(s, "{\"time\":%.4f}", AT[ai] - 0.05);
+		for (int n = 1; n <= 20; n++) {
+			frame f = step(s, 0, NULL);
+			frame_free(&f);
+		}
+		int prev = get_state(s).nbf, mx = prev, worst = 0, worst_at = -1, worst_from = 0, worst_to = 0;
+		for (int n = 1; n <= 420; n++) {
+			frame f = step(s, 0, NULL);
+			frame_free(&f);
+			int k = get_state(s).nbf;
+			if (k > mx)
+				mx = k;
+			if (abs(k - prev) > worst) {
+				worst = abs(k - prev);
+				worst_at = n;
+				worst_from = prev;
+				worst_to = k;
+			}
+			prev = k;
+		}
+		double tm = get_state(s).time;
+		int ok = prev >= 0 && mx > 0 && worst <= BIRDS_STEP * mx && tm > AT[ai] + 0.01;
+		printf("  meadow through %.1f (now %.3f): largest one-frame change %d (%d -> %d at frame %d) of max %d "
+		       "(limit %.0f%%)  %s\n", AT[ai], tm, worst, worst_from, worst_to, worst_at, mx, BIRDS_STEP * 100,
+		       ok ? "ok" : "OVER");
+		if (!ok) {
+			bad++;
+			size_t l = strlen(why);
+			snprintf(why + l, sizeof(why) - l, "%sat %.1f", bad > 1 ? "; " : "", AT[ai]);
+		}
+		obs_source_release(s);
+	}
+	if (bad)
+		FAILF(c, "birds / fireflies swap in one frame: %s", why);
 	printf("PASS %s\n", c);
 out:
 	return;
@@ -2297,6 +2504,9 @@ int main(int argc, char **argv)
 		     {"drift", case_drift},
 		     {"glide", case_glide},
 		     {"drift_rt", case_drift_rt},
+		     {"glide_chain", case_glide_chain},
+		     {"glide_drift", case_glide_drift},
+		     {"drift_birds", case_drift_birds},
 		     {"far_z", case_far_z},
 		     {"silent", case_silent},
 		     {"audio", case_audio},
