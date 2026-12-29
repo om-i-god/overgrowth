@@ -27,7 +27,7 @@ Run this on your own setup before show day. Tick as you go.
 
 - [ ] **Settings > Hotkeys**, under the source's name: set *Overgrowth: next place*, *Overgrowth: previous place* and *Overgrowth: Journey on/off*.
 - [ ] Set a key for each place you want to jump to directly (*Overgrowth: Old-growth forest* and so on), one per song if that suits the set.
-- [ ] Press each key mid-song. The place should grow in and the **Place** setting should follow. At Speed 1 the horizon starts to turn at once, the new place's first trees show after about 17 s and you are in it after about 45 s: press a little ahead of the song.
+- [ ] Press each key mid-song. The place should grow in and the **Place** setting should follow. At Speed 1 the far edge of the view starts to turn within about 2 s (the new place fades in there over about 4 s), you are in it after about 19 s and it is all around you after about 38 s: press a little ahead of the song.
 
 ## Frame time in real OBS
 

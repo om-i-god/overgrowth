@@ -45,6 +45,7 @@ uniform float4 BKB;
 uniform float4 BKA2;
 uniform float4 BKB2;
 uniform float2 BAND;
+uniform float BANDE = 1.0; // the band's ease from its start (og_band_ease): each pixel takes the band (Be) once bay < BANDE
 uniform float2 SEED;
 uniform float4 SUN;
 uniform float4 SEA;
@@ -120,6 +121,7 @@ struct Ctx {
 	float4 Pm9;
 	float4 Pm10;
 	float Wb;
+	float Be; // 1: this pixel shows the band (its ease reached it: bay < BANDE), 0: the place behind it
 	float GY;
 	float GS;
 	float TS;
@@ -197,8 +199,10 @@ float sdSeg(float2 p,float2 a,float2 b,out float h){float2 pa=p-a,ba=b-a;h=clamp
 // ---------- world layout (mirrored in JS for the camera) ----------
 float pathX(float z){return 2.2*sin(z*.021)+1.1*sin(z*.047+1.3)+.5*sin(z*.093+2.1);}
 float Gz(float z){return 1.3*sin(z*.017+.5)+.6*sin(z*.041+2.)+.25*sin(z*.11+1.);}
-float wz(float z){return smoothstep(BAND.x,BAND.y,z);}
-void params(inout Ctx G,float z){float w=wz(z);
+// plugin: a new band eases in per pixel (a Bayer dissolve from the place behind it to the band over
+// og_band_ease's 4 s), so a band starting inside the far reads never re-seeds the field in one frame
+float wz(inout Ctx G,float z){return smoothstep(BAND.x,BAND.y,z)*G.Be;}
+void params(inout Ctx G,float z){float w=wz(G,z);
  if(w==G.Wb)return; // perf: the same Wb gives the same Pm (outside the band Wb is 0 or 1 at every z); G.Wb starts at -1
  G.Wb=w;
  G.Pm0=lerp(PAt(0),PBt(0),G.Wb);G.Pm1=lerp(PAt(1),PBt(1),G.Wb);G.Pm2=lerp(PAt(2),PBt(2),G.Wb);
@@ -794,7 +798,7 @@ bool flowers(inout Ctx G,float wx,float wy,float ly,float zw,int zi,int lv,float
   float sway=sin(T*1.3+fx*2.1+zw*.7)*.035*SWAY;
   float2 hp=float2(wx-(fx+sway),ly-hf);
   if(flowerHead(G,sp,hp,px,s,fade))return true;
-  if(px<.03&&ly<hf&&ly>0.){float yn=ly/hf;if(abs(wx-(fx+sway*yn*yn))<max(.007,.5*px)){G.M=wz(zw)>bay(G.Q)?R_SB:R_SA;G.SH=.22+.3*yn;return true;}}
+  if(px<.03&&ly<hf&&ly>0.){float yn=ly/hf;if(abs(wx-(fx+sway*yn*yn))<max(.007,.5*px)){G.M=wz(G,zw)>bay(G.Q)?R_SB:R_SA;G.SH=.22+.3*yn;return true;}}
  }
  return false;
 }
@@ -1064,7 +1068,7 @@ float ridged(float x){return 1.-abs(2.*n1(x)-1.);}
 bool backdrop(inout Ctx G,float3 rd,out float3 col){
  col=float3(0.,0.,0.);
  float ax=atan2(rd.x,rd.z),ey=rd.y/length(rd.xz);
- float wb=wz(G.RO.z+70.);
+ float wb=wz(G,G.RO.z+70.);
  float4 bk=lerp(BKA,BKB,wb);float4 b2=lerp(BKA2,BKB2,wb);
  // plugin: the style and ridge switch dither across the band (bay < wb) instead of switching at .5
  bool bB=wb>=1.;if(wb>0.&&wb<1.)bB=bay(G.Q+float2(2.,1.))<wb;float tt=bB?BKB.z:BKA.z;float rs=bB?BKB2.x:BKA2.x;
@@ -1292,6 +1296,7 @@ float4 PSDraw(VertData v_in) : TARGET
  G.Pm0=float4(0.,0.,0.,0.);G.Pm1=G.Pm0;G.Pm2=G.Pm0;G.Pm3=G.Pm0;G.Pm4=G.Pm0;G.Pm5=G.Pm0;
  G.Pm6=G.Pm0;G.Pm7=G.Pm0;G.Pm8=G.Pm0;G.Pm9=G.Pm0;G.Pm10=G.Pm0;
  G.Wb=-1.;G.GY=0.;G.GS=0.;G.TS=0.; // Wb -1: params() loads Pm on its first call
+ G.Be=bay(G.Q+float2(3.,2.))<BANDE?1.:0.;
  Wt W;W.rd=float3(0.,0.,0.);W.rc=W.rd;W.hit=0;W.ice=0;W.still=0.;
  march(G,W);
  float3 col=float3(0.,0.,0.);

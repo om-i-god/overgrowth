@@ -457,6 +457,53 @@ static void band_spam(void)
 	CHECK(s.band0 >= OG_BAND_NONE && s.pending == -1, "request current place: no band");
 }
 
+/* band_ease: a band starts with weight 0 at every z (og_frame and the palette are the idle frame's exactly,
+ * though the band starts inside the far reads at cam.z + 30 .. 70), its ease rises 0 -> 1 over OG_BAND_EASE_S
+ * by small steps, and a band never ends before its ease is full (a quick band at a high rate). */
+static void band_ease(void)
+{
+	og_wstate idle, s;
+	og_world_init(&idle, 7);
+	idle.place = idle.placeB = 13; /* dunes (sea) -> old_growth: backdrop, tint, sea, glow all differ */
+	s = idle;
+	og_world_request_place(&s, 0, 0, 19);
+	CHECK(og_band_ease(&s) == 0.0f && og_band_ease(&idle) == 1.0f, "ease 0 at band start, 1 with no band");
+	og_frame_uniforms ua, ub;
+	og_cam ca, cb;
+	og_frame(&idle, 480, 270, &ua, &ca);
+	og_frame(&s, 480, 270, &ub, &cb);
+	CHECK(!memcmp(ua.xtra, ub.xtra, sizeof(ua.xtra)) && !memcmp(ua.cld, ub.cld, sizeof(ua.cld)) && ua.hz_px == ub.hz_px &&
+	      ua.glow_w == ub.glow_w, "band start: frame uniforms = the idle frame's");
+	static float pa_[OG_NRAMPS * OG_RAMP][3], pb_[OG_NRAMPS * OG_RAMP][3];
+	float fa[3], fb[3];
+	og_palette(&idle, &ca, pa_, fa);
+	og_palette(&s, &cb, pb_, fb);
+	/* the distant tint (ramp 1, R_DIST) and fog follow the band at cam.z + 70; B's own ramps (grB, gB) are
+	 * uploaded whatever the weight and the shader weighs them */
+	CHECK(!memcmp(pa_[OG_RAMP], pb_[OG_RAMP], sizeof(float) * 3 * OG_RAMP) && !memcmp(fa, fb, sizeof(fa)),
+	      "band start: distant tint and fog = the idle ones");
+	float prev = 0, worst = 0;
+	int f = 0;
+	for (; f < 600 && og_band_ease(&s) < 1.0f; f++) {
+		og_journey_tick(&s, 1.0f / 60);
+		float e = og_band_ease(&s);
+		worst = fmaxf(worst, e - prev);
+		CHECK(e >= prev, "ease never falls");
+		prev = e;
+	}
+	CHECK(near(f / 60.0, OG_BAND_EASE_S, 0.02), "ease full after %.2f s (want %.1f)", f / 60.0, OG_BAND_EASE_S);
+	CHECK(worst < 0.01f, "ease step %.4f per frame (want < 0.01)", worst);
+	/* quick band, camera thrown past its end at once: it waits for the ease */
+	og_world_init(&s, 7);
+	og_world_request_place(&s, 5, 1, 19);
+	s.camZ = s.band1 + 10;
+	og_journey_tick(&s, 1.0f / 60);
+	CHECK(og_world_band_active(&s) && s.place == 0, "band past the camera waits for its ease");
+	for (int k = 0; k < 4 * 60 + 2; k++)
+		og_journey_tick(&s, 1.0f / 60);
+	CHECK(!og_world_band_active(&s) && s.place == 5, "band ends once its ease is full");
+}
+
 static int in_next(int from, int to);
 
 static void journey_runs(void)
@@ -464,7 +511,7 @@ static void journey_runs(void)
 	og_wstate s;
 	og_world_init(&s, 12345);
 	og_journey_set(&s, 1);
-	CHECK(s.journey && s.placeB != s.place && s.band0 >= s.camZ + OG_BAND_LEAD - 1e-6, "journey schedules ahead");
+	CHECK(s.journey && s.placeB != s.place && s.band0 >= s.camZ + OG_JOURNEY_LEAD - 1e-6, "journey schedules ahead");
 	int changes = 0, last = s.place, bad = 0;
 	double t0 = s.camZ;
 	for (int f = 0; f < 60 * 60 * 30 && changes < 40; f++) { /* up to 30 min */
@@ -477,7 +524,7 @@ static void journey_runs(void)
 			last = s.place;
 			changes++;
 			/* no pop: the next band never starts inside the visible range */
-			if (s.band0 < s.camZ + OG_BAND_LEAD - 1e-6)
+			if (s.band0 < s.camZ + OG_JOURNEY_LEAD - 1e-6)
 				bad++;
 		}
 	}
@@ -485,7 +532,7 @@ static void journey_runs(void)
 	CHECK(changes >= 10, "journey made %d changes", changes);
 	CHECK(bad == 0, "journey: %d moves outside NEXT or bands starting too close", bad);
 	printf("journey_runs: %d changes, %.1f s per place at Speed 1 (reference ~30 s; LEAD %.0f u)\n", changes, per,
-	       OG_BAND_LEAD);
+	       OG_JOURNEY_LEAD);
 	/* same seed, same journey */
 	og_wstate a, b;
 	og_world_init(&a, 99);
@@ -600,6 +647,7 @@ static void band_no_jolt(void)
 		s.place = 13;
 		s.ref_water_step = ref;
 		og_world_request_place(&s, 7, 0, 19);
+		s.band_age = OG_BAND_EASE_S; /* the ease is full (this walks camZ through the band without ticking) */
 		double b0 = s.band0, b1 = s.band1;
 		float pa[OG_NPARAM][4], pb[OG_NPARAM][4];
 		og_frame_uniforms u;
@@ -976,6 +1024,7 @@ int main(void)
 	frame_matches();
 	ids_roundtrip();
 	band_spam();
+	band_ease();
 	journey_runs();
 	drift_continuity();
 	band_no_jolt();

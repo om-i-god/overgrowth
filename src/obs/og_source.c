@@ -642,6 +642,7 @@ static void og_apply_view(og_source *f, const og_view_req *v)
 		s->place = s->placeB = v->place;
 		s->band0 = OG_BAND_NONE;
 		s->band1 = OG_BAND_NONE + 1;
+		s->band_age = OG_BAND_EASE_S;
 		s->pending = -1;
 		/* Journey is off now: the request is this place, so a later Journey (setting or hotkey) applies again
 		 * and the old want is not re-applied over the view */
@@ -783,6 +784,20 @@ static void og_build_frame(og_source *f, int iw, int ih)
 		og_time_blend(f->world.time, &t0);
 		og_time_blend(fmodf(f->world.time - 1.0f / 70.0f + 5.0f, 5.0f), &t1);
 		fr->covw = fabsf(t0.cov - t1.cov);
+	}
+	if (og_world_band_active(&f->world)) {
+		/* a band's cloud cover (CLD.x, eased in over og_band_ease and sliding with the camera) dissolves cloud by
+		 * cloud too: its change over the last second, in SUN.w units (the shader's cover is (SUN.w - COVW x
+		 * bay) x CLD.x), joins COVW */
+		og_wstate p = f->world;
+		p.band_age = fmaxf(0.0f, p.band_age - 1.0f);
+		p.camZ -= p.rate;
+		og_frame_uniforms u1;
+		og_cam c1;
+		og_frame(&p, iw, ih, &u1, &c1);
+		float cx = fr->u.cld[0], d = fabsf(fr->u.sun[3] * cx - u1.sun[3] * u1.cld[0]);
+		float bw = cx > 1e-3f ? fminf(d / cx, fr->u.sun[3]) : 0.0f;
+		fr->covw = fmaxf(fr->covw, bw);
 	}
 	if (f->glide < 1.0f) {
 		float g = f->glide, w = g * g * (3.0f - 2.0f * g);

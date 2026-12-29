@@ -3,10 +3,15 @@
  * computed in double like the JS). See og_world.h. Deviations from the reference, all in the band/Journey
  * scheduling (see og_journey_tick and og_world_request_place):
  *  - Math.random -> a seeded xorshift32 in og_wstate.rng.
- *  - A band never starts closer than OG_BAND_LEAD (70 u, the farthest lookahead draw() uses: the backdrop
- *    and the distant tint blend at cam.z+70) ahead of the camera. The reference's Journey starts the next
- *    band 12 u ahead (band[1]+18 when camZ passes band[1]+6), which re-seeds everything 12..42 u ahead in
- *    one frame: a visible pop, against the no-jolt rule.
+ *  - A band never starts closer than OG_BAND_LEAD (30 u) ahead of the camera, and every band weight is
+ *    smoothstep(band0, band1, z) x og_band_ease: 0 when the band starts, rising to 1 over OG_BAND_EASE_S
+ *    (4 s) of wall time. Several reads look past the band's start (the backdrop, the distant tint and the sea
+ *    at cam.z+70, clouds at +40, the glow at +30, the field drawn out to ~42 u), so a band starting inside
+ *    them would re-seed all of that in one frame; the ease fades it in instead. The reference's Journey
+ *    starts the next band 12 u ahead (band[1]+18 when camZ passes band[1]+6) with no ease: that pop is what
+ *    this replaces. (v0.2 kept the band 70 u out, past every read, so a request took ~17 s to show at
+ *    Speed 1.) A band also ends only once its ease is full, so a short band at a high rate never steps.
+ *    Journey keeps v0.2's pace: its bands start at least OG_JOURNEY_LEAD (70 u) ahead.
  *  - Band length is the Grow-in distance (growin_s * 1.6 * speed; the reference's fixed 30 u ~ 19 s).
  *  - journeyTick's time advance is og_time_drift (Time = Drift is its own setting in the plugin).
  *  - setJourney(false) lets the scheduled band finish instead of cancelling it (a pop).
@@ -241,6 +246,9 @@ static double ss(double a, double b, double x)
 	t = t < 0 ? 0 : (t > 1 ? 1 : t);
 	return t * t * (3 - 2 * t);
 }
+
+/* the band weight at world z: smoothstep across the band, eased in from the band's start (og_band_ease) */
+static double band_w(const og_wstate *s, double z) { return ss(s->band0, s->band1, z) * og_band_ease(s); }
 static void hexc(uint32_t v, double o[3])
 {
 	o[0] = ((v >> 16) & 255) / 255.0;
@@ -253,6 +261,13 @@ static void mixc(const double a[3], const double b[3], double t, double o[3])
 		o[i] = a[i] + (b[i] - a[i]) * t;
 }
 static int clampi(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+float og_band_ease(const og_wstate *s)
+{
+	float t = s->band_age / OG_BAND_EASE_S;
+	t = t < 0 ? 0 : (t > 1 ? 1 : t);
+	return t * t * (3 - 2 * t);
+}
 
 void og_world_init(og_wstate *s, unsigned seed)
 {
@@ -271,6 +286,7 @@ void og_world_init(og_wstate *s, unsigned seed)
 		s->recent[i] = -1;
 	s->pending = -1;
 	s->growin_s = 19;
+	s->band_age = OG_BAND_EASE_S;
 	s->music_gate = 1;
 	s->rate = (float)OG_BASE;
 	s->sway = 1;
@@ -304,7 +320,7 @@ void og_world_params(const og_wstate *s, float pa[OG_NPARAM][4], float pb[OG_NPA
 /* pAt: the params blended across the band at world z */
 static void p_at(const og_wstate *s, double z, const float pa[][4], const float pb[][4], double p[OG_NPARAM][4])
 {
-	double w = ss(s->band0, s->band1, z);
+	double w = band_w(s, z);
 	for (int i = 0; i < OG_NPARAM; i++)
 		for (int j = 0; j < 4; j++)
 			p[i][j] = pa[i][j] + ((double)pb[i][j] - pa[i][j]) * w;
@@ -333,7 +349,7 @@ static double center_y(const og_wstate *s, double z, const float pa[][4], const 
 	if (s->ref_water_step) {
 		step = (p[3][1] > .01 || p[9][0] > 0) ? .08 : 0;
 	} else {
-		double w = ss(s->band0, s->band1, z);
+		double w = band_w(s, z);
 		double da = (pa[3][1] > .01 || pa[9][0] > 0) ? .08 : 0, db = (pb[3][1] > .01 || pb[9][0] > 0) ? .08 : 0;
 		step = da + (db - da) * w;
 	}
@@ -359,7 +375,7 @@ og_cam og_camera(const og_wstate *s, const float pa[][4], const float pb[][4])
 	yaw = yaw < -.3 ? -.3 : (yaw > .3 ? .3 : yaw);
 	/* pitch follows the terrain ahead: cresting a hill looks down into the valley, a dip looks up */
 	double ahead = (center_y(s, z + 9, pa, pb) - center_y(s, z + 1, pa, pb)) / 8;
-	double pw = ss(s->band0, s->band1, z + 10);
+	double pw = band_w(s, z + 10);
 	double ha = place_a(s)->hz, hb = place_b(s)->hz;
 	og_cam c;
 	c.x = (float)path_x(z);
@@ -533,7 +549,7 @@ void og_palette(const og_wstate *s, const og_cam *cam, float out[OG_NRAMPS * OG_
 			grade(&g, c, c);
 			mixc(sky[i], c, .3, sky[i]);
 		}
-	double wb = ss(s->band0, s->band1, cam->z + 70);
+	double wb = band_w(s, cam->z + 70);
 	double tint[3][3];
 	for (int i = 0; i < 3; i++) {
 		double a[3], b[3];
@@ -567,7 +583,7 @@ void og_palette(const og_wstate *s, const og_cam *cam, float out[OG_NRAMPS * OG_
 		ramp_d(B->ground, grB);
 	else
 		season_ground(B->ground, se, grB);
-	double ww = ss(s->band0, s->band1, cam->z + 8);
+	double ww = band_w(s, cam->z + 8);
 	const uint32_t *water = (ww > .5 ? B : A)->water;
 
 	/* R: [sky, dist, grA, grB, gA, gB, BARK, BIRCH, LEAF, PINE, CYP, MOSS, FERN, water, POPPY, BONNET, CONE, DAISY,
@@ -638,7 +654,7 @@ void og_frame(const og_wstate *s, int w, int h, og_frame_uniforms *u, og_cam *ca
 	u->sun[1] = (float)tp.el;
 	u->sun[2] = (float)tp.night;
 	u->sun[3] = (float)cov;
-	double wc = ss(s->band0, s->band1, cam.z + 40);
+	double wc = band_w(s, cam.z + 40);
 #define L(a, b) ((double)(a) + ((double)(b) - (double)(a)) * wc)
 	for (int i = 0; i < 4; i++)
 		u->cld[i] = (float)L(A->cl[i], B->cl[i]);
@@ -660,10 +676,10 @@ void og_frame(const og_wstate *s, int w, int h, og_frame_uniforms *u, og_cam *ca
 	 * backdrop at the band's middle (camZ + 70); here both are weights the shader dissolves per object / per
 	 * pixel: the glow follows the band at camZ + 30, the sea the band at camZ + 70. Without a band (and at
 	 * the band's ends) they are the reference's 0 / 1. */
-	double gw = A->glow + (double)(B->glow - A->glow) * ss(s->band0, s->band1, cam.z + 30);
+	double gw = A->glow + (double)(B->glow - A->glow) * band_w(s, cam.z + 30);
 	u->glow_w = (float)gw;
 	u->xtra[2] = (float)(gw * (tp.night > .5 ? 1 : 0));
-	u->xtra[3] = (float)(A->sea + ((double)B->sea - A->sea) * ss(s->band0, s->band1, cam.z + 70));
+	u->xtra[3] = (float)(A->sea + ((double)B->sea - A->sea) * band_w(s, cam.z + 70));
 	double snow_cover = (s->season == 3 ? .7 : 0) + (wx == 3 ? .35 : 0);
 	if (snow_cover > 1)
 		snow_cover = 1;
@@ -945,6 +961,7 @@ static void schedule_next(og_wstate *s, double from_z)
 	s->placeB = n;
 	s->band0 = from_z;
 	s->band1 = from_z + band_len(s, 0);
+	s->band_age = 0;
 }
 
 static void start_band(og_wstate *s, int place, int quick)
@@ -954,6 +971,7 @@ static void start_band(og_wstate *s, int place, int quick)
 	s->placeB = place;
 	s->band0 = s->camZ + OG_BAND_LEAD;
 	s->band1 = s->band0 + band_len(s, quick);
+	s->band_age = 0;
 }
 
 void og_world_request_place(og_wstate *s, int place, int quick, float growin_s)
@@ -977,8 +995,10 @@ void og_world_request_place(og_wstate *s, int place, int quick, float growin_s)
 
 void og_journey_tick(og_wstate *s, float dt)
 {
-	(void)dt;
-	if (band_exists(s) && s->camZ > s->band1 + 6) {
+	if (band_exists(s) && s->band_age < OG_BAND_EASE_S && dt > 0)
+		s->band_age = fminf(OG_BAND_EASE_S, s->band_age + dt);
+	/* a band ends once the camera is past it and its ease is full (else the weight behind it would step) */
+	if (band_exists(s) && s->camZ > s->band1 + 6 && s->band_age >= OG_BAND_EASE_S) {
 		double end = s->band1;
 		s->place = s->placeB;
 		band_clear(s);
@@ -989,12 +1009,12 @@ void og_journey_tick(og_wstate *s, float dt)
 		}
 		if (!band_exists(s) && s->journey) {
 			double from = end + OG_JOURNEY_HOLD;
-			if (from < s->camZ + OG_BAND_LEAD)
-				from = s->camZ + OG_BAND_LEAD;
+			if (from < s->camZ + OG_JOURNEY_LEAD)
+				from = s->camZ + OG_JOURNEY_LEAD;
 			schedule_next(s, from);
 		}
 	} else if (s->journey && !band_exists(s)) {
-		schedule_next(s, s->camZ + (40 > OG_BAND_LEAD ? 40 : OG_BAND_LEAD));
+		schedule_next(s, s->camZ + (40 > OG_JOURNEY_LEAD ? 40 : OG_JOURNEY_LEAD));
 	}
 }
 
@@ -1005,7 +1025,7 @@ void og_journey_set(og_wstate *s, int on)
 	 * scheduled is at the visible edge or nearer, so it finishes rather than popping back. */
 	if (on && !band_exists(s)) {
 		s->placeB = s->place;
-		schedule_next(s, s->camZ + (40 > OG_BAND_LEAD ? 40 : OG_BAND_LEAD));
+		schedule_next(s, s->camZ + (40 > OG_JOURNEY_LEAD ? 40 : OG_JOURNEY_LEAD));
 	}
 }
 

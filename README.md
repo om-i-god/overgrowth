@@ -41,10 +41,11 @@ Open the source's **Properties**:
 
 - **Place**: one of the 18 places, or **Journey**. A change never cuts: the new place grows in object by
   object along the path ahead (trees, flowers, ground and horizon), over the **Grow-in** time, while the
-  flight carries on. It starts 70 units ahead of the camera, so at Speed 1 with the default Grow-in: the
-  horizon and the light start to turn at once and take about 19 s; the new place's first trees and flowers
-  appear at the far edge of the view after about 17 s; you fly into it after about 44 s, and it is all
-  around you after about 63 s. Higher Speed shortens all of these.
+  flight carries on. It starts 30 units ahead of the camera and fades in over about 4 s, so at Speed 1
+  with the default Grow-in: the horizon, the light and the far edge of the view start to turn within about
+  2 s (the new place's first trees and flowers dissolve in there over those 4 s); you fly into it after
+  about 19 s, and it is all around you after about 38 s. Higher Speed shortens the flying part (at Speed 3:
+  in it after about 6 s, all around you after about 25 s).
 - **Journey**: wanders on its own to a neighbouring place (from the forest to the birch grove, from the
   prairie to the meadow, and so on), so the flight travels through related landscapes. Each place grows in
   and then holds for about 48 s of flight: a new place about every 65 s at Speed 1 with the default

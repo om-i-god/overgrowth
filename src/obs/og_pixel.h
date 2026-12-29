@@ -27,6 +27,7 @@ typedef struct og_pixel_frame {
 	int np;
 	int pid[OG_NPART]; /* the particles' spawn ids (the glide's cross-fade keys) */
 	double T, band0, band1;
+	float band_e; /* og_band_ease: the shader's BANDE */
 	float lift, sway; /* the plugin's two shader additions: 0 and 1 give the reference picture */
 	float seb[4], seg; /* glide: SEA before the change and the glide weight (u.sea and 1 at rest) */
 	float cldb[4], covb; /* glide: CLD and SUN.w before the change (u.cld and u.sun[3] at rest) */
@@ -78,6 +79,7 @@ static inline void og_pixel_compute(const og_wstate *s, int w, int h, og_pixel_f
 	f->T = s->T;
 	f->band0 = s->band0;
 	f->band1 = s->band1;
+	f->band_e = og_band_ease(s);
 	f->lift = 0.0f;
 	f->sway = 1.0f;
 	memcpy(f->seb, f->u.sea, sizeof(f->seb));
@@ -150,6 +152,7 @@ static inline void og_pixel_upload(og_pixel_fx *fx, const og_pixel_frame *f, int
 	og_pixel_set_a4(e, "BKA2", u->bka2);
 	og_pixel_set_a4(e, "BKB2", u->bkb2);
 	og_pixel_set_v2(e, "BAND", (float)f->band0, (float)f->band1);
+	og_pixel_set_f(e, "BANDE", f->band_e);
 	og_pixel_set_v2(e, "SEED", u->seed[0], u->seed[1]);
 	og_pixel_set_a4(e, "SUN", u->sun);
 	og_pixel_set_a4(e, "SEA", u->sea);

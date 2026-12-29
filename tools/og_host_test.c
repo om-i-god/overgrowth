@@ -799,7 +799,8 @@ static void track_free(track *t)
 	t->s = NULL;
 }
 
-/* growin: Journey off, dunes, then the place setting -> poppy. The band starts OG_BAND_LEAD (70 u) ahead.
+/* growin: Journey off, dunes, then the place setting -> poppy. The band starts OG_BAND_LEAD ahead (eased in over
+ * og_band_ease).
  * Over every frame from the request until the band is over (og_state band_active clears, camZ > band1 + 6),
  * the largest consecutive-frame diff stays within STEP_FACTOR x the larger steady step of dunes and poppy,
  * each flown in lockstep over the same frames. Timing, both ways:
@@ -1080,6 +1081,141 @@ static double jumps_share(const jumps *j, double *step, double *path, int *at)
 			*at = j->nS[k];
 		}
 	return w;
+}
+
+/* hotkey_latency: how soon a place request shows. old_growth, Grow-in 19, unpinned flight, the place setting ->
+ * desert (as the hotkey does: the same request path), flown in lockstep with a steady old_growth (created
+ * together, before the first tick: identical frames until the band shows). Latency = seconds from the request
+ * to the first frame whose worst 8x8 tile differs from the steady one by more than LATENCY_TILE. Speed 1 must
+ * show within LATENCY_MAX_S; Speed 3 is reported. Also reports when the camera is through the band (in the new
+ * place). */
+#define LATENCY_TILE 0.02
+#define LATENCY_MAX_S 8.0
+static void case_hotkey_latency(void)
+{
+	const char *c = "hotkey_latency";
+	const int A = 0, B = 12; /* old_growth -> desert */
+	const double dt = atof(FIXED_DT);
+	static const double SPEED[2] = {1.0, 3.0};
+	double lat[2] = {-1, -1};
+	for (int si = 0; si < 2; si++) {
+		obs_data_t *x = obs_data_create();
+		obs_data_set_int(x, "growin", 19);
+		obs_data_set_double(x, "speed", SPEED[si]);
+		obs_source_t *s = make_source("og_lat", place_id(A), x), *r = make_source("og_lat_ref", place_id(A), x);
+		obs_data_release(x);
+		for (int n = 1; n <= 60; n++)
+			wait_tick();
+		og_state st0 = get_state(s);
+		set_str(s, "place", place_id(B));
+		int n_show = -1, n_in = -1, n = 0;
+		double band0 = 0, band1 = 0, worst = 0;
+		while (++n <= 4800 && (n_show < 0 || n_in < 0)) {
+			wait_tick();
+			og_state st = get_state(s);
+			if (n == 1) {
+				band0 = st.band0;
+				band1 = st.band1;
+			}
+			if (n_in < 0 && st.camZ >= band1)
+				n_in = n;
+			if (n_show < 0) {
+				frame a = render(s, 1), b = render(r, 1);
+				double d = tile_max_diff(&a, &b);
+				worst = d > worst ? d : worst;
+				if (d > LATENCY_TILE)
+					n_show = n;
+				frame_free(&a);
+				frame_free(&b);
+			}
+		}
+		lat[si] = n_show >= 0 ? n_show * dt : -1;
+		printf("  Speed %.0f: band %.2f..%.2f starts %.2f u ahead; first visible (tile > %.2f) after %.2f s; camera "
+		       "through the band after %.2f s\n", SPEED[si], band0, band1, band0 - st0.camZ, LATENCY_TILE, lat[si],
+		       n_in >= 0 ? n_in * dt : -1.0);
+		obs_source_release(s);
+		obs_source_release(r);
+	}
+	if (!(lat[0] >= 0 && lat[0] <= LATENCY_MAX_S))
+		FAILF(c, "at Speed 1 the new place shows after %.2f s (want <= %.1f s)", lat[0], LATENCY_MAX_S);
+	printf("PASS %s\n", c);
+out:
+	return;
+}
+
+/* band_rt: a place request in flight. old_growth -> desert and meadow -> snow at Speed 1 and Speed 3 (Grow-in
+ * 19), two ways:
+ *   pinned: og_view t = 10 every frame (the camera and T stand still, the band stays where it started), 6 s from
+ *     the request: whatever the new band changes at once (the far reads: backdrop, tint, sea, field) is the only
+ *     change, so a one-frame pop is a tile with its whole path in one frame;
+ *   unpinned flight, 40 s from the request.
+ * Each: no tile's largest one-frame step over JUMP_SHARE of its path (see jumps). Fails at Speed 1, warns at
+ * Speed 3 (growin's ruling). */
+static void case_band_rt(void)
+{
+	const char *c = "band_rt";
+	static const int PA[2] = {0, 6}, PB[2] = {12, 9}; /* old_growth -> desert, meadow -> snow */
+	static const double SPEED[2] = {1.0, 3.0};
+	int bad = 0;
+	char why[1024] = "";
+	for (int pin = 1; pin >= 0; pin--)
+		for (int si = 0; si < 2; si++)
+			for (int pi = 0; pi < 2; pi++) {
+				obs_data_t *x = obs_data_create();
+				obs_data_set_int(x, "growin", 19);
+				obs_data_set_double(x, "speed", SPEED[si]);
+				obs_source_t *s = make_source("og_brt", place_id(PA[pi]), x);
+				obs_data_release(x);
+				static jumps j;
+				memset(&j, 0, sizeof(j));
+				for (int n = 1; n <= 60; n++) {
+					if (pin)
+						view(s, "{\"t\":10}");
+					frame f = step(s, n == 60, NULL);
+					if (n == 60)
+						jumps_frame(&j, f, 0);
+					else
+						frame_free(&f);
+				}
+				set_str(s, "place", place_id(PB[pi]));
+				int frames = pin ? 360 : 2400;
+				int snap = getenv("OG_JUMP_SNAP") ? atoi(getenv("OG_JUMP_SNAP")) : -1;
+				for (int n = 1; n <= frames; n++) {
+					if (pin)
+						view(s, "{\"t\":10}");
+					frame f = step(s, 1, NULL);
+					if (n == snap || n == snap - 1) {
+						char nm[96];
+						snprintf(nm, sizeof(nm), "band_%s_%s_%d_%s_%d", pin ? "pin" : "fly", place_id(PA[pi]),
+							 (int)SPEED[si], place_id(PB[pi]), n);
+						write_ppm(&f, nm);
+					}
+					jumps_frame(&j, f, n);
+				}
+				double sts, pa;
+				int at;
+				double sh = jumps_share(&j, &sts, &pa, &at);
+				int ok = sh <= JUMP_SHARE;
+				printf("  %s Speed %.0f %-10s -> %-6s worst share %.3f (tile step %.4f of path %.4f, frame %4d; limit "
+				       "%.2f)  %s\n", pin ? "pinned" : "flight", SPEED[si], place_id(PA[pi]), place_id(PB[pi]), sh, sts,
+				       pa, at, JUMP_SHARE, ok ? "ok" : SPEED[si] <= 1.0 ? "OVER" : "over (warn: Speed > 1)");
+				if (!ok && SPEED[si] <= 1.0) {
+					bad++;
+					size_t l = strlen(why);
+					snprintf(why + l, sizeof(why) - l, "%s%s %s->%s", bad > 1 ? "; " : "", pin ? "pinned" : "flight",
+						 place_id(PA[pi]), place_id(PB[pi]));
+				}
+				if (!ok && SPEED[si] > 1.0)
+					printf("WARN %s: %s %s->%s at Speed %.0f share %.3f > %.2f (informational above Speed 1)\n", c,
+					       pin ? "pinned" : "flight", place_id(PA[pi]), place_id(PB[pi]), SPEED[si], sh, JUMP_SHARE);
+				frame_free(&j.prev);
+				obs_source_release(s);
+			}
+	if (bad)
+		FAILF(c, "%d at Speed 1 jump: %s", bad, why);
+	printf("PASS %s\n", c);
+out:
+	return;
 }
 
 /* glide: old_growth / mushroom / cypress (day, summer, clear) at 1/60 s, pinned at t = 10, get one setting
@@ -2505,6 +2641,8 @@ int main(int argc, char **argv)
 		     {"glide", case_glide},
 		     {"drift_rt", case_drift_rt},
 		     {"glide_chain", case_glide_chain},
+		     {"hotkey_latency", case_hotkey_latency},
+		     {"band_rt", case_band_rt},
 		     {"glide_drift", case_glide_drift},
 		     {"drift_birds", case_drift_birds},
 		     {"far_z", case_far_z},
