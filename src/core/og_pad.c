@@ -86,9 +86,10 @@ void og_pad_step(og_pad *p, float dt, og_pad_out *out)
 	float tgt[4] = {in[OG_PAD_LX], in[OG_PAD_LY], in[OG_PAD_RX],
 			ry >= 0.0f ? ry * logf(OG_PAD_SPEED_MAX) : -ry * logf(OG_PAD_SPEED_MIN)};
 	float lprev = p->s2[3];
+	static const float FOLLOW[4] = {OG_PAD_FOLLOW_X, OG_PAD_FOLLOW_Y, OG_PAD_FOLLOW_LOOK, OG_PAD_FOLLOW_SPEED};
 	for (int k = 0; k < 4; k++) {
 		float a = pole(dt, homing ? (k == 3 ? OG_PAD_HOMESPD_TAU : OG_PAD_HOME_TAU)
-				       : tgt[k] == 0.0f ? OG_PAD_HOME_TAU : OG_PAD_FOLLOW_TAU);
+				       : tgt[k] == 0.0f ? OG_PAD_HOME_TAU : FOLLOW[k]);
 		p->s1[k] += (tgt[k] - p->s1[k]) * a;
 		p->s2[k] += (p->s1[k] - p->s2[k]) * a;
 		if (tgt[k] == 0.0f && fabsf(p->s1[k]) < SNAP && fabsf(p->s2[k]) < SNAP)

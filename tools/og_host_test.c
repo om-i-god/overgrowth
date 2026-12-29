@@ -2692,7 +2692,7 @@ static void cue(obs_source_t *s, const char *what)
  * (og_view t = 10 every frame) so only the pad moves the picture: 20 frames at rest, the bend for 1.5 s, released
  * for 2 s; no tile's largest one-frame step over JUMP_SHARE of its path (see jumps). The speed bend and surge move
  * nothing while pinned, so they fly unpinned and their per-step rate change (og_state speed_eff) must stay <= 5 %
- * (their share is reported). Then place_next + season_next + weather_next mashed within 0.5 s, pinned, 6 s. */
+ * (their share is gated like the rest). Then place_next + season_next + weather_next mashed within 0.5 s, pinned, 6 s. */
 #define PAD_RATE_STEP 0.05
 static void case_pad_jump(void)
 {
@@ -2806,11 +2806,11 @@ static void case_pad_jump(void)
 						   s1.weather != s0.weather
 				    : fly ? (rhi >= 1.3 * s0.speed_eff || rlo <= 0.7 * s0.speed_eff)
 					  : at >= 0;
-			int ok = (fly || sh <= JUMP_SHARE) && wr <= PAD_RATE_STEP && moved;
+			int ok = sh <= JUMP_SHARE && wr <= PAD_RATE_STEP && moved;
 			worst_rate = wr > worst_rate ? wr : worst_rate;
 			printf("  %-10s %-12s worst share %.3f (tile step %.4f of path %.4f, frame %3d; limit %.2f%s) rate step %.4f "
 			       "(rate %.2f..%.2f)  %s\n",
-			       PL[pi], mash ? "mash" : B[bi].name, sh, st, pa, at, JUMP_SHARE, fly ? ", flight: reported" : "", wr,
+			       PL[pi], mash ? "mash" : B[bi].name, sh, st, pa, at, JUMP_SHARE, fly ? ", flight" : "", wr,
 			       rlo, rhi, ok ? "ok" : moved ? "OVER" : "NO EFFECT");
 			if (!ok) {
 				bad++;
@@ -2839,8 +2839,7 @@ static void case_pad_clamp(void)
 	static const char *PL[5] = {"old_growth", "mushroom", "dunes", "gully", "redwood"};
 	for (int pi = 0; pi < 5; pi++) {
 		obs_source_t *s = make_source("og_padc", PL[pi], NULL);
-		double worst = 1e9, closest = 1e9, y0 = get_state(s).camZ;
-		(void)y0;
+		double worst = 1e9, closest = 1e9;
 		for (int n = 1; n <= 300; n++) {
 			pad_in(s, "{\"lx\":-1,\"ly\":-1}");
 			wait_tick();

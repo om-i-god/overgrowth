@@ -7,7 +7,7 @@
  * resting stick at exactly 0, so at rest every output is exactly 0 (speed_mul exactly 1).
  *
  * Easing (docs/superpowers/specs/2026-12-29-overgrowth-controller-v02.md):
- *   sticks: two cascaded one-poles, OG_PAD_FOLLOW_TAU off centre, OG_PAD_HOME_TAU on the way home;
+ *   sticks: two cascaded one-poles, OG_PAD_FOLLOW_* (per axis) off centre, OG_PAD_HOME_TAU on the way home;
  *   speed bend: the same, in log space, 0.25x .. 2.5x;
  *   surge / mist: one-pole attack / release, then a short smoothing pole;
  *   bloom: an envelope decaying over ~1 s, the output eased toward it (it swells, never pops);
@@ -32,9 +32,19 @@ typedef struct {
 
 #define OG_PAD_DEAD 0.08f        /* stick dead zone (rescaled outside it) */
 #define OG_PAD_TRIG_DEAD 0.04f   /* trigger dead zone */
-#define OG_PAD_FOLLOW_TAU 0.08f  /* sticks off centre, per pole (two poles: half way ~0.13 s, 90 % ~0.31 s; the spec's
-                                  * ~0.04 s pans small sky features (dither, birds) across a tile in 1-2 frames: over
-                                  * JUMP_SHARE in the host's pad_jump) */
+/* stick follow off centre, per axis, per pole (two poles: 90 % at ~3.9 tau). Each is the fastest that passes the host's
+ * pad_jump (JUMP_SHARE): a fast pan or rise moves small sky features (sun-glow dither, birds) across a tile in 1-2
+ * frames. OG_PAD_T90_* is the time to 90 % the unit test checks (whole 1/60 s frames). */
+#define OG_PAD_FOLLOW_X 0.03f      /* steer sideways: 90 % in 7 frames (0.117 s) */
+#define OG_PAD_FOLLOW_Y 0.08f      /* steer up / down: 90 % ~0.31 s */
+#define OG_PAD_FOLLOW_LOOK 0.06f   /* look: 90 % ~0.24 s */
+#define OG_PAD_FOLLOW_SPEED 0.03f  /* speed bend (log): the rate bound, not this, paces it (see OG_PAD_T90_SPEED) */
+#define OG_PAD_T90_X 0.12f
+#define OG_PAD_T90_Y 0.32f
+#define OG_PAD_T90_LOOK 0.25f
+/* the speed bend to 90 % of its log range: 1 -> 2.5x needs 0.9 x ln 2.5 / OG_PAD_RATE_STEP = 17.3 steps of the
+ * <= 5 %-per-step bound, so ~0.3 s is the fastest the no-jolt bound allows (0.12 s would need ~14 % per step) */
+#define OG_PAD_T90_SPEED 0.32f
 #define OG_PAD_HOME_TAU 0.14f    /* sticks home and Home, per pole (two poles: half way ~0.24 s, < 5 % at 0.75 s) */
 #define OG_PAD_SURGE_ATTACK 0.15f
 #define OG_PAD_SURGE_RELEASE 0.5f

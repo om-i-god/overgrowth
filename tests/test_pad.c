@@ -29,11 +29,11 @@ static void pad_follow_and_home(void)
 		og_pad_out o;
 		og_pad_init(&p);
 		og_pad_set(&p, &C[k].in);
-		/* the brief asked for 0.12 s; the host's pad_jump (JUMP_SHARE on sky tiles) needs the follow at
-		 * OG_PAD_FOLLOW_TAU = 0.08 s per pole: 90 % in ~0.31 s (task-1-report.md) */
-		run(&p, 0.32f, &o);
+		/* each axis reaches 90 % within its own bound (OG_PAD_T90_*) */
+		float t90 = C[k].ch == 0 ? OG_PAD_T90_X : C[k].ch == 1 ? OG_PAD_T90_Y : OG_PAD_T90_LOOK;
+		run(&p, t90, &o);
 		float v = C[k].ch == 0 ? o.steer_x : C[k].ch == 1 ? o.steer_y : o.look;
-		CHECK(v * C[k].sign >= 0.9f, "case %u: after 0.32 s at %.3f of full (want >= 0.9)", k, v * C[k].sign);
+		CHECK(v * C[k].sign >= 0.9f, "case %u: after %.2f s at %.3f of full (want >= 0.9)", k, t90, v * C[k].sign);
 		run(&p, 1.0f, &o);
 		og_pad_in z = {0};
 		og_pad_set(&p, &z);
@@ -45,8 +45,12 @@ static void pad_follow_and_home(void)
 	og_pad p;
 	og_pad_out o;
 	og_pad_init(&p);
+	CHECK(OG_PAD_T90_X <= 0.12f, "steer x 90 %% bound %.3f s (want <= 0.12)", OG_PAD_T90_X);
 	og_pad_in up = {0, 0, 0, 1, 0, 0};
 	og_pad_set(&p, &up);
+	run(&p, OG_PAD_T90_SPEED, &o);
+	float lf = logf(o.speed_mul) / logf(OG_PAD_SPEED_MAX);
+	CHECK(lf >= 0.9f, "speed bend after %.2f s at %.3f of its log range (want >= 0.9)", OG_PAD_T90_SPEED, lf);
 	run(&p, 2.0f, &o);
 	CHECK(fabsf(o.speed_mul - OG_PAD_SPEED_MAX) < 0.01f, "speed bend full up %.3f (want %.2f)", o.speed_mul,
 	      OG_PAD_SPEED_MAX);
