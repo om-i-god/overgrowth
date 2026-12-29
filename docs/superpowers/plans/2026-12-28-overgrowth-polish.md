@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Close the open one-frame jumps left after v0.2.0, make a hotkey place change show much sooner, and win back GPU headroom, ahead of a live show on 2027-01-15 (usable by 2027-01-08).
+**Goal:** Close the open one-frame jumps left after v0.2.0, make a hotkey place change show much sooner, and win back GPU headroom, ahead of a live show.
 
 **Architecture:** Changes stay inside the existing v0.2 structure: the glide logic in `src/obs/og_source.c`, the band/particle logic in `src/core/og_world.c`, the shader in `data/effects/pixel.effect`, and the headless host test `tools/og_host_test.c` with its worst-tile jump metric (`jumps`, `JUMP_SHARE` 0.20).
 
