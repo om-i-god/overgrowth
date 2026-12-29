@@ -9,6 +9,7 @@
  * smoothly as at 300. camZ is never re-based: the world is a function of absolute z, so a re-base would
  * change the landscape. */
 #pragma once
+#include "core/og_pad.h"
 
 #define OG_NPLACES 18
 #define OG_NTIMES 5
@@ -34,6 +35,15 @@
 #define OG_LIFT_RELEASE 0.1f  /* kick lift release, seconds (v0.1's 0.85 per 1/60 s frame) */
 #define OG_SWAY_GAIN 1.2f     /* shimmer x music -> sway amplitude boost */
 #define OG_SWAY_TAU 0.3f      /* sway boost easing, seconds */
+/* the game controller's flight hooks (og_wstate.pad: og_pad's eased output; all zero / speed_mul 1 = none) */
+#define OG_PAD_STEER_X 2.5f   /* steer: camera x offset at full stick, units */
+#define OG_PAD_STEER_UP 3.0f  /* steer: camera y offset at full stick up, units (full down: the ground clearance) */
+#define OG_PAD_CLEAR 0.35f    /* the camera stays this far above the highest ground it can be over (og_pad_floor) */
+#define OG_PAD_LOOK 0.35f     /* look: yaw offset at full stick, radians */
+#define OG_PAD_FOG0 0.3f      /* mist: the thick bank's fog start .. */
+#define OG_PAD_FOG1 6.0f      /* .. and end (FOG: smoothstep(FOG.x, FOG.y, distance)); mist eases the fog toward it */
+#define OG_PAD_RATE_MIN 0.1f  /* the bent rate stays >= this x BASE x Speed .. */
+#define OG_PAD_RATE_MAX 7.5f  /* .. and <= this x BASE */
 
 /* ids (index = id) and display names */
 const char *og_place_id(int i);
@@ -76,6 +86,10 @@ typedef struct og_wstate {
 	float pnight;           /* 0..1: each of those thins out / fills in by its id's key against this weight */
 	int ref_water_step;     /* 1: centerY's water/sea step snaps on the blended params, as the reference does
 				 * (fixture tests only). 0 (og_world_init): eased across a band, no horizon jolt */
+	og_pad_out pad;         /* the controller's eased bends this frame (og_world_init: rest, speed_mul 1): og_camera
+				 * offsets the camera (steer, look), og_frame the fog (mist) and shafts (bloom),
+				 * og_world_drive the rate (speed_mul, surge) and the lift (flash) */
+	float surge_e;          /* pad surge, eased like the music push (tau OG_PUSH_TAU) */
 } og_wstate;
 
 typedef struct og_cam {
@@ -93,6 +107,9 @@ float og_path_x(double z);
 float og_gz(double z);
 float og_center_y(const og_wstate *s, double z, const float pa[][4], const float pb[][4]);
 og_cam og_camera(const og_wstate *s, const float pa[][4], const float pb[][4]);
+/* the lowest camera y the pad may steer to at lateral x, world z: an upper bound of the shader's terr() over
+ * z .. z + 1.5 (the near slices) plus OG_PAD_CLEAR */
+float og_pad_floor(const og_wstate *s, float x, double z, const float pa[][4], const float pb[][4]);
 
 /* timeBlend */
 typedef struct og_tblend {
@@ -193,5 +210,9 @@ int og_world_target(const og_wstate *s);
  * rate's change per 1/60 s step is capped at OG_RATE_STEP (log). Advances camZ by rate x dt and T by dt; writes rate, lift, sway.
  *   rate = OG_BASE x speed_e x (1 + 1.5 x music x push_eased x music_gate)
  *   lift follows flash x music (OG_LIFT_ATTACK up, OG_LIFT_RELEASE down); sway = 1 + gain x shimmer x music,
- *   eased. dt is clamped to 0..0.1; NaN inputs read as 0. */
+ *   eased. dt is clamped to 0..0.1; NaN inputs read as 0.
+ * The pad (s->pad): surge eases into surge_e (tau OG_PUSH_TAU) and the push term is max(music x push_eased x
+ * music_gate, surge_e) (surge is not music: neither Music nor Hold gates it); the target is multiplied by speed_mul
+ * and clamped to [OG_PAD_RATE_MIN x BASE x speed_e, OG_PAD_RATE_MAX x BASE], under the same rate cap; the lift
+ * follows max(flash x music, pad flash). With the pad at rest every value is the same as without it. */
 void og_world_drive(og_wstate *s, float dt, float push, float flash, float shimmer, float music, int hold);

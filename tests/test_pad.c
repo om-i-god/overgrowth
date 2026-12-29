@@ -1,0 +1,234 @@
+/* og_pad tests: the controller's eased model — follow / home times, rest, bounds, bloom decay, Home and the
+ * per-step rate bound under random input. */
+#include "check.h"
+#include "core/og_pad.h"
+#include <math.h>
+#include <string.h>
+
+static const float DT = 1.0f / 60;
+
+static void run(og_pad *p, float secs, og_pad_out *o)
+{
+	int n = (int)(secs * 60 + 0.5f);
+	for (int i = 0; i < n; i++)
+		og_pad_step(p, DT, o);
+}
+
+static float rate_mul(const og_pad_out *o) { return o->speed_mul * (1.0f + OG_PAD_SURGE_GAIN * o->surge); }
+
+static void pad_follow_and_home(void)
+{
+	static const struct {
+		og_pad_in in;
+		int ch; /* 0 steer_x, 1 steer_y, 2 look */
+		float sign;
+	} C[] = {{{1, 0, 0, 0, 0, 0}, 0, 1},  {{-1, 0, 0, 0, 0, 0}, 0, -1}, {{0, 1, 0, 0, 0, 0}, 1, 1},
+		 {{0, -1, 0, 0, 0, 0}, 1, -1}, {{0, 0, 1, 0, 0, 0}, 2, 1},   {{0, 0, -1, 0, 0, 0}, 2, -1}};
+	for (unsigned k = 0; k < sizeof(C) / sizeof(C[0]); k++) {
+		og_pad p;
+		og_pad_out o;
+		og_pad_init(&p);
+		og_pad_set(&p, &C[k].in);
+		/* the brief asked for 0.12 s; the host's pad_jump (JUMP_SHARE on sky tiles) needs the follow at
+		 * OG_PAD_FOLLOW_TAU = 0.08 s per pole: 90 % in ~0.31 s (task-1-report.md) */
+		run(&p, 0.32f, &o);
+		float v = C[k].ch == 0 ? o.steer_x : C[k].ch == 1 ? o.steer_y : o.look;
+		CHECK(v * C[k].sign >= 0.9f, "case %u: after 0.32 s at %.3f of full (want >= 0.9)", k, v * C[k].sign);
+		run(&p, 1.0f, &o);
+		og_pad_in z = {0};
+		og_pad_set(&p, &z);
+		run(&p, 0.75f, &o);
+		v = C[k].ch == 0 ? o.steer_x : C[k].ch == 1 ? o.steer_y : o.look;
+		CHECK(fabsf(v) <= 0.05f, "case %u: 0.75 s after release at %.3f (want <= 0.05)", k, v);
+	}
+	/* the speed bend follows the same way (log space) and springs back */
+	og_pad p;
+	og_pad_out o;
+	og_pad_init(&p);
+	og_pad_in up = {0, 0, 0, 1, 0, 0};
+	og_pad_set(&p, &up);
+	run(&p, 2.0f, &o);
+	CHECK(fabsf(o.speed_mul - OG_PAD_SPEED_MAX) < 0.01f, "speed bend full up %.3f (want %.2f)", o.speed_mul,
+	      OG_PAD_SPEED_MAX);
+	og_pad_in z = {0};
+	og_pad_set(&p, &z);
+	run(&p, 0.75f, &o);
+	CHECK(fabsf(o.speed_mul - 1.0f) <= 0.05f, "speed bend 0.75 s after release %.3f (want 1 +- 0.05)", o.speed_mul);
+}
+
+static int at_rest(const og_pad_out *o)
+{
+	return o->steer_x == 0 && o->steer_y == 0 && o->look == 0 && o->speed_mul == 1 && o->surge == 0 && o->mist == 0 &&
+	       o->bloom == 0 && o->flash == 0;
+}
+
+static void pad_empty_rests(void)
+{
+	og_pad p;
+	og_pad_out o;
+	og_pad_init(&p);
+	og_pad_step(&p, DT, &o);
+	CHECK(at_rest(&o), "a fresh pad is not exactly at rest");
+	og_pad_in all = {0.7f, -0.6f, 0.5f, -0.9f, 1, 1};
+	og_pad_set(&p, &all);
+	og_pad_cue_bloom(&p);
+	og_pad_cue_flash(&p);
+	run(&p, 1.0f, &o);
+	CHECK(!at_rest(&o), "full input did not move the pad");
+	og_pad_in z = {0};
+	og_pad_set(&p, &z);
+	/* glides: the first step after {} moves every bend by a small part of its way */
+	og_pad_out o1;
+	og_pad_step(&p, DT, &o1);
+	CHECK(fabsf(o1.steer_x - o.steer_x) < 0.1f && fabsf(o1.surge - o.surge) < 0.1f && fabsf(o1.mist - o.mist) < 0.1f,
+	      "{} stepped a bend in one frame (steer %.3f->%.3f surge %.3f->%.3f mist %.3f->%.3f)", o.steer_x, o1.steer_x,
+	      o.surge, o1.surge, o.mist, o1.mist);
+	run(&p, 6.0f, &o);
+	CHECK(at_rest(&o), "{} after 6 s not exactly at rest (steer %g %g look %g speed %g surge %g mist %g bloom %g)",
+	      o.steer_x, o.steer_y, o.look, o.speed_mul, o.surge, o.mist, o.bloom);
+	/* a stick inside the dead zone is rest */
+	og_pad_in dz = {0.05f, -0.05f, 0.05f, -0.05f, 0.02f, 0.02f};
+	og_pad_set(&p, &dz);
+	run(&p, 1.0f, &o);
+	CHECK(at_rest(&o), "dead-zone input moved the pad");
+	/* NaN and out-of-range read as 0 / clamp */
+	og_pad_in bad = {NAN, 5, -5, NAN, 3, -1};
+	og_pad_set(&p, &bad);
+	run(&p, 2.0f, &o);
+	CHECK(o.steer_x == 0 && fabsf(o.steer_y - 1) < 1e-3f && fabsf(o.look + 1) < 1e-3f && o.speed_mul == 1 &&
+		  fabsf(o.surge - 1) < 1e-3f && o.mist == 0,
+	      "NaN / out of range: steer %g %g look %g speed %g surge %g mist %g", o.steer_x, o.steer_y, o.look, o.speed_mul,
+	      o.surge, o.mist);
+}
+
+static unsigned rng = 12345;
+static float frand(void)
+{
+	rng ^= rng << 13;
+	rng ^= rng >> 17;
+	rng ^= rng << 5;
+	return (rng & 0xffffff) / 16777216.0f;
+}
+
+static void pad_speed_bounds(void)
+{
+	og_pad p;
+	og_pad_out o;
+	og_pad_init(&p);
+	float lo = 10, hi = 0;
+	for (int i = 0; i < 60 * 60; i++) {
+		if (i % 40 == 0) {
+			og_pad_in in = {0, 0, 0, frand() < 0.3f ? (frand() < 0.5f ? -1.0f : 1.0f) : frand() * 2 - 1, 0, 0};
+			og_pad_set(&p, &in);
+		}
+		og_pad_step(&p, i % 50 == 0 ? 0.1f : DT, &o);
+		lo = fminf(lo, o.speed_mul);
+		hi = fmaxf(hi, o.speed_mul);
+	}
+	CHECK(lo >= OG_PAD_SPEED_MIN - 1e-4f && hi <= OG_PAD_SPEED_MAX + 1e-4f, "speed_mul range %.4f..%.4f", lo, hi);
+	CHECK(lo < 0.3f && hi > 2.4f, "speed_mul did not reach its ends (%.3f..%.3f)", lo, hi);
+}
+
+static void pad_bloom_decay(void)
+{
+	og_pad p;
+	og_pad_out o;
+	og_pad_init(&p);
+	og_pad_cue_bloom(&p);
+	float peak = 0, prev = 0, maxstep = 0;
+	for (int i = 0; i < 90; i++) {
+		og_pad_step(&p, DT, &o);
+		peak = fmaxf(peak, o.bloom);
+		maxstep = fmaxf(maxstep, fabsf(o.bloom - prev));
+		prev = o.bloom;
+	}
+	CHECK(peak >= 0.5f, "bloom peak %.3f (want a visible swell >= 0.5)", peak);
+	CHECK(o.bloom <= 0.1f * peak + 1e-6f && o.bloom <= 0.1f, "bloom after 1.5 s %.3f (peak %.3f)", o.bloom, peak);
+	CHECK(maxstep <= 0.15f, "bloom one-frame step %.3f (want a swell, <= 0.15)", maxstep);
+	printf("pad_bloom_decay: peak %.3f, after 1.5 s %.4f, max step %.3f\n", peak, o.bloom, maxstep);
+}
+
+static void pad_home(void)
+{
+	og_pad p;
+	og_pad_out o;
+	og_pad_init(&p);
+	og_pad_in all = {1, -1, 1, 1, 1, 1};
+	og_pad_set(&p, &all);
+	og_pad_cue_bloom(&p);
+	run(&p, 1.5f, &o);
+	og_pad_home(&p);
+	/* the controls are still held (mid-surge): Home ignores them until released */
+	og_pad_set(&p, &all);
+	og_pad_out o1;
+	og_pad_step(&p, DT, &o1);
+	CHECK(fabsf(o1.steer_x - o.steer_x) < 0.1f && fabsf(o1.mist - o.mist) < 0.1f, "Home stepped in one frame");
+	run(&p, 0.75f - DT, &o);
+	CHECK(fabsf(o.steer_x) <= 0.05f && fabsf(o.steer_y) <= 0.05f && fabsf(o.look) <= 0.05f &&
+		  fabsf(o.speed_mul - 1) <= 0.05f && o.surge <= 0.05f && o.mist <= 0.05f && o.bloom <= 0.05f,
+	      "0.75 s after Home: steer %.3f %.3f look %.3f speed %.3f surge %.3f mist %.3f bloom %.3f", o.steer_x, o.steer_y,
+	      o.look, o.speed_mul, o.surge, o.mist, o.bloom);
+	/* still held: stays home; released and pressed again: acts again */
+	og_pad_set(&p, &all);
+	run(&p, 1.0f, &o);
+	CHECK(fabsf(o.steer_x) <= 0.01f && o.surge <= 0.01f, "held controls acted after Home (steer %.3f surge %.3f)",
+	      o.steer_x, o.surge);
+	og_pad_in z = {0};
+	og_pad_set(&p, &z);
+	og_pad_step(&p, DT, &o);
+	og_pad_set(&p, &all);
+	run(&p, 1.0f, &o);
+	CHECK(o.steer_x > 0.9f && o.surge > 0.8f, "released and pressed again did not act (steer %.3f surge %.3f)",
+	      o.steer_x, o.surge);
+}
+
+static void pad_step_bound(void)
+{
+	double worst = 0;
+	for (int seq = 0; seq < 20; seq++) {
+		og_pad p;
+		og_pad_out o;
+		og_pad_init(&p);
+		og_pad_step(&p, DT, &o);
+		float prev = rate_mul(&o);
+		for (int i = 0; i < 60 * 30; i++) {
+			if (frand() < 0.15f) {
+				og_pad_in in = {frand() * 2 - 1, frand() * 2 - 1, frand() * 2 - 1,
+						frand() < 0.5f ? (frand() < 0.5f ? -1.0f : 1.0f) : frand() * 2 - 1,
+						frand() < 0.5f ? (float)(frand() < 0.5f) : frand(), frand()};
+				og_pad_set(&p, &in);
+			}
+			float r = frand();
+			if (r < 0.01f)
+				og_pad_home(&p);
+			else if (r < 0.02f)
+				og_pad_cue_bloom(&p);
+			else if (r < 0.03f)
+				og_pad_cue_flash(&p);
+			og_pad_step(&p, DT, &o);
+			float m = rate_mul(&o);
+			double d = fabs((double)m / prev - 1.0);
+			if (d > worst)
+				worst = d;
+			prev = m;
+		}
+	}
+	CHECK(worst <= 0.05, "worst per-step rate multiplier change %.4f (bound 0.05)", worst);
+	printf("pad_step_bound: worst per-step change of speed_mul x (1 + 1.5 surge) %.4f (bound 0.05)\n", worst);
+}
+
+int main(void)
+{
+	pad_follow_and_home();
+	pad_empty_rests();
+	pad_speed_bounds();
+	pad_bloom_decay();
+	pad_home();
+	pad_step_bound();
+	if (fails) {
+		printf("%d failure(s)\n", fails);
+		return 1;
+	}
+	printf("pad: all passed\n");
+	return 0;
+}

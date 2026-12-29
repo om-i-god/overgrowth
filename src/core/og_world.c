@@ -244,6 +244,8 @@ int og_weather_find(const char *id)
 
 /* ---- helpers -------------------------------------------------------------------------------------- */
 
+static double clampd(double x, double lo, double hi) { return x >= lo ? (x <= hi ? x : hi) : (x < lo ? lo : 0); } /* NaN -> 0 */
+
 static double ss(double a, double b, double x)
 {
 	double t = (x - a) / (b - a);
@@ -295,6 +297,7 @@ void og_world_init(og_wstate *s, unsigned seed)
 	s->music_gate = 1;
 	s->rate = (float)OG_BASE;
 	s->sway = 1;
+	s->pad.speed_mul = 1;
 }
 
 /* ---- params, path, terrain, camera ---------------------------------------------------------------- */
@@ -389,7 +392,57 @@ og_cam og_camera(const og_wstate *s, const float pa[][4], const float pb[][4])
 	c.yaw = (float)yaw;
 	c.slope = (float)ahead;
 	c.hz = (float)(ha + (hb - ha) * pw);
+	const og_pad_out *pd = &s->pad;
+	if (pd->steer_x != 0.0f || pd->steer_y != 0.0f || pd->look != 0.0f) {
+		/* the controller: sideways and up / down (down to the floor over the ground at the new x), and a yaw turn */
+		double sx = clampd(pd->steer_x, -1, 1), sy = clampd(pd->steer_y, -1, 1);
+		c.x = (float)(path_x(z) + sx * OG_PAD_STEER_X);
+		double fl = og_pad_floor(s, c.x, z, pa, pb), y0 = y + eye;
+		/* the floor is a bound: the reference's own camera can sit under it (it never meets the ground). So
+		 * when it does, the floor rises from the camera's height to the bound with the steer down / sideways
+		 * (w), and the pad never steps the camera at its first touch; full steer meets the bound. */
+		double w = fmax(fabs(sx), sy < 0 ? -sy : 0), fe = fl > y0 ? y0 + (fl - y0) * w : fl;
+		double cy = sy >= 0 ? y0 + sy * OG_PAD_STEER_UP : y0 + ((fl < y0 ? fl : y0) - y0) * -sy;
+		c.y = (float)(cy > fe ? cy : fe);
+		c.yaw = (float)(yaw + clampd(pd->look, -1, 1) * OG_PAD_LOOK);
+	}
 	return c;
+}
+
+/* the shader's terr() bounded from above: its noise terms at their largest (n2 = 1, the sea's far edge at its
+ * farthest, the falls on both sides), the creek's cut left out, never below the water level */
+static double terr_hi(const og_wstate *s, double x, double z, const float pa[][4], const float pb[][4])
+{
+	double P[OG_NPARAM][4];
+	p_at(s, z, pa, pb, P);
+	double pc = path_x(z), dx = fabs(x - pc);
+	double b = gz(z) * P[3][3] + (P[9][2] > 0 ? ledge(z) * P[9][2] : 0);
+	double rw = P[3][1], bh = P[3][2];
+	double sm = ss(rw, rw + 1.3, dx);
+	double g = b + bh * sm + .16 * bh * fmax(0, dx - rw - 1.6) + .22 * .5 * sm;
+	if (rw > .01)
+		g -= .3 * (1 - sm);
+	double sea = P[9][0];
+	if (sea > 0) {
+		double ds = x - pc, sx = 2.6 + 1.2;
+		g += sea * (1.3 * ss(1, 4.5, -ds) - 1.5 * ss(sx - 1, sx + 2.5, ds));
+	}
+	if (P[9][1] > 0) {
+		double zf = (floor(z / 110) + .5) * 110, zm = 1 - ss(5, 13, fabs(z - zf));
+		g += P[9][1] * zm * 3.4 * ss(rw + .5, rw + 1.2, dx);
+	}
+	double wl = b - .08;
+	return g > wl ? g : wl;
+}
+
+float og_pad_floor(const og_wstate *s, float x, double z, const float pa[][4], const float pb[][4])
+{
+	double g = -1e9;
+	for (int k = 0; k < 4; k++) {
+		double t = terr_hi(s, x, z + k * .5, pa, pb);
+		g = t > g ? t : g;
+	}
+	return (float)(g + OG_PAD_CLEAR);
 }
 
 /* ---- time of day, grading, palette ---------------------------------------------------------------- */
@@ -709,6 +762,15 @@ void og_frame(const og_wstate *s, int w, int h, og_frame_uniforms *u, og_cam *ca
 	if (tree_amt > 1)
 		tree_amt = 1;
 	u->ray = (float)(tp.ray * tree_amt * (wx == 2 ? 0 : wx == 1 ? 1.3 : 1));
+	/* the controller: mist eases the fog toward a thick bank (never thinner), bloom adds to the shafts */
+	if (s->pad.mist > 0.0f) {
+		float m = s->pad.mist < 1.0f ? s->pad.mist : 1.0f;
+		m = m * m * (3.0f - 2.0f * m); /* flat at both ends: the bank starts and leaves gently */
+		u->fog[0] += fminf(0.0f, OG_PAD_FOG0 - u->fog[0]) * m;
+		u->fog[1] += fminf(0.0f, OG_PAD_FOG1 - u->fog[1]) * m;
+	}
+	if (s->pad.bloom > 0.0f)
+		u->ray += s->pad.bloom;
 	if (cam_out)
 		*cam_out = cam;
 }
@@ -1101,7 +1163,24 @@ void og_world_drive(og_wstate *s, float dt, float push, float flash, float shimm
 		s->speed_e = speed;
 	/* a typed Speed change eases too, in log space (a 0.25 -> 3 jump is a ratio, not a distance) */
 	s->speed_e = expf(logf(s->speed_e) + (logf(speed) - logf(s->speed_e)) * a);
-	float target = (float)OG_BASE * s->speed_e * (1.0f + 1.5f * music * s->push_eased * s->music_gate);
+	float pm = music * s->push_eased * s->music_gate;
+	/* the controller's surge: eased the same way, not gated by Music or Hold */
+	float surge = clamp01f(s->pad.surge);
+	s->surge_e += (surge - s->surge_e) * a;
+	if (surge == 0.0f && s->surge_e < 1e-5f)
+		s->surge_e = 0.0f;
+	if (s->surge_e > pm)
+		pm = s->surge_e;
+	float target = (float)OG_BASE * s->speed_e * (1.0f + 1.5f * pm);
+	float smul = s->pad.speed_mul;
+	if (smul != 1.0f || s->surge_e > 0.0f) {
+		/* the speed bend, inside [OG_PAD_RATE_MIN x setting, OG_PAD_RATE_MAX x BASE] */
+		if (!(smul > 0.0f)) /* NaN, 0: no bend */
+			smul = 1.0f;
+		target *= smul;
+		float lo = OG_PAD_RATE_MIN * (float)OG_BASE * s->speed_e, hi = OG_PAD_RATE_MAX * (float)OG_BASE;
+		target = target < lo ? lo : (target > hi ? hi : target);
+	}
 	/* no-jolt cap: the rate changes by under OG_RATE_STEP per 1/60 s step, whatever moved it */
 	if (first || !(s->rate > 0.0f)) {
 		s->rate = target;
@@ -1114,6 +1193,9 @@ void og_world_drive(og_wstate *s, float dt, float push, float flash, float shimm
 	s->T += dt;
 	/* kick light: eased attack toward the hit, eased release (never a one-frame step) */
 	float hit = flash * music;
+	float pf = clamp01f(s->pad.flash);
+	if (pf > hit)
+		hit = pf; /* the controller's flash: a light hit, not gated by Music */
 	float k = hit > s->lift ? OG_LIFT_ATTACK : OG_LIFT_RELEASE;
 	s->lift += (hit - s->lift) * (1.0f - expf(-dt / k));
 	if (!isfinite(s->lift) || s->lift < 1e-6f)

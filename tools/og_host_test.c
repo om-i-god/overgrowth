@@ -2670,6 +2670,235 @@ static int case_listed(const char *list, const char *name)
 	return 0;
 }
 
+/* ------------------------------------------------------------------------------------------ the controller */
+
+static void pad_in(obs_source_t *s, const char *json)
+{
+	calldata_t cd = {0};
+	calldata_set_string(&cd, "json", json);
+	proc_handler_call(obs_source_get_proc_handler(s), "og_pad", &cd);
+	calldata_free(&cd);
+}
+
+static void cue(obs_source_t *s, const char *what)
+{
+	calldata_t cd = {0};
+	calldata_set_string(&cd, "what", what);
+	proc_handler_call(obs_source_get_proc_handler(s), "og_cue", &cd);
+	calldata_free(&cd);
+}
+
+/* pad_jump: every bend and button, applied then released, on old_growth, mushroom and dunes. The camera is pinned
+ * (og_view t = 10 every frame) so only the pad moves the picture: 20 frames at rest, the bend for 1.5 s, released
+ * for 2 s; no tile's largest one-frame step over JUMP_SHARE of its path (see jumps). The speed bend and surge move
+ * nothing while pinned, so they fly unpinned and their per-step rate change (og_state speed_eff) must stay <= 5 %
+ * (their share is reported). Then place_next + season_next + weather_next mashed within 0.5 s, pinned, 6 s. */
+#define PAD_RATE_STEP 0.05
+static void case_pad_jump(void)
+{
+	const char *c = "pad_jump";
+	static const char *PL[3] = {"old_growth", "mushroom", "dunes"};
+	static const struct {
+		const char *name, *json, *cue; /* json held for the apply phase (NULL: none), cue sent at its start */
+		int fly;
+	} B[] = {{"steer_left", "{\"lx\":-1}", NULL, 0},
+		 {"steer_right", "{\"lx\":1}", NULL, 0},
+		 {"steer_up", "{\"ly\":1}", NULL, 0},
+		 {"steer_down", "{\"ly\":-1}", NULL, 0},
+		 {"look_left", "{\"rx\":-1}", NULL, 0},
+		 {"look_right", "{\"rx\":1}", NULL, 0},
+		 {"speed_up", "{\"ry\":1}", NULL, 1},
+		 {"speed_down", "{\"ry\":-1}", NULL, 1},
+		 {"surge", "{\"surge\":1}", NULL, 1},
+		 {"mist", "{\"mist\":1}", NULL, 0},
+		 {"bloom", NULL, "bloom", 0},
+		 {"flash", NULL, "flash", 0},
+		 {"home", "{\"lx\":1,\"ly\":1,\"rx\":1,\"mist\":1}", "home", 0}};
+	const int NB = (int)(sizeof(B) / sizeof(B[0]));
+	int bad = 0;
+	char why[2048] = "";
+	double worst_rate = 0;
+	const char *dbg = getenv("OG_PAD_DEBUG"); /* <bend>: print that bend's frames (OG_PAD_DEBUG_PLACE: 0..2) */
+	int dbg_pl = getenv("OG_PAD_DEBUG_PLACE") ? atoi(getenv("OG_PAD_DEBUG_PLACE")) : 0;
+	for (int pi = 0; pi < 3; pi++) {
+		for (int bi = 0; bi <= NB; bi++) {
+			int mash = bi == NB, fly = !mash && B[bi].fly, home = !mash && !strcmp(B[bi].name, "home");
+			if (dbg && (pi != dbg_pl || strcmp(dbg, mash ? "mash" : B[bi].name)))
+				continue; /* debugging one bend */
+			if (getenv("OG_PAD_ONLY") && !case_listed(getenv("OG_PAD_ONLY"), mash ? "mash" : B[bi].name))
+				continue; /* OG_PAD_ONLY=<bend>[,<bend>...]: only those */
+			obs_source_t *s = make_source("og_padj", PL[pi], NULL);
+			static jumps j;
+			memset(&j, 0, sizeof(j));
+			for (int n = 1; n <= 20; n++) {
+				if (!fly)
+					view(s, "{\"t\":10}");
+				frame f = step(s, n == 20, NULL);
+				if (n == 20 && dbg)
+					write_ppm(&f, "paddbg_000");
+				if (n == 20)
+					jumps_frame(&j, f, 0);
+				else
+					frame_free(&f);
+			}
+			og_state s0 = get_state(s);
+			double prev_rate = s0.speed_eff, wr = 0, rlo = s0.speed_eff, rhi = s0.speed_eff;
+			const int N = mash ? 360 : 210;
+			for (int n = 1; n <= N; n++) {
+				if (mash) {
+					if (n == 1 || n == 13)
+						cue(s, "place_next");
+					if (n == 5 || n == 17)
+						cue(s, "season_next");
+					if (n == 9 || n == 29)
+						cue(s, "weather_next");
+				} else {
+					/* home: the bends are held 1.5 s, then Home while still held, released 0.5 s later */
+					int apply = home ? n <= 120 : n <= 90;
+					if (B[bi].json)
+						pad_in(s, apply ? B[bi].json : "{}");
+					if (B[bi].cue && n == (home ? 90 : 1))
+						cue(s, B[bi].cue);
+				}
+				if (!fly)
+					view(s, "{\"t\":10}");
+				frame f = step(s, 1, NULL);
+				if (dbg && !strcmp(dbg, mash ? "mash" : B[bi].name) && pi == dbg_pl) {
+					og_state ds = get_state(s);
+					calldata_t dc = {0};
+					proc_handler_call(obs_source_get_proc_handler(s), "og_state", &dc);
+					const char *dj = calldata_string(&dc, "json");
+					printf("    %3d tile %.4f lift %.3f mist %.4f camZ %.4f cam_y %.4f T %.4f\n", n,
+					       tile_max_diff(&j.prev, &f), ds.lift, json_num(dj, "mist", -1), ds.camZ,
+					       json_num(dj, "cam_y", -1), ds.T);
+					calldata_free(&dc);
+					if (n <= 3 || (n >= 88 && n <= 96)) {
+						char nm[64];
+						snprintf(nm, sizeof(nm), "paddbg_%03d", n);
+						write_ppm(&f, nm);
+					}
+				}
+				int dtile = getenv("OG_PAD_DEBUG_TILE") ? atoi(getenv("OG_PAD_DEBUG_TILE")) : 0;
+				double l0 = j.L[dtile];
+				jumps_frame(&j, f, n);
+				if (dbg) /* OG_PAD_DEBUG_TILE=<ty x 8 + tx>: that tile's step each frame */
+					printf("    %3d tile[%d] step %.4f\n", n, dtile, j.L[dtile] - l0);
+				double r = get_state(s).speed_eff;
+				if (prev_rate > 0) {
+					double d = fabs(r / prev_rate - 1);
+					wr = d > wr ? d : wr;
+				}
+				prev_rate = r;
+				rlo = r < rlo ? r : rlo;
+				rhi = r > rhi ? r : rhi;
+			}
+			double st, pa;
+			int at;
+			double sh = jumps_share(&j, &st, &pa, &at);
+			if (dbg)
+				for (int k = 0; k < TILES * TILES; k++)
+					if (j.L[k] >= JUMP_MIN_PATH && j.S[k] / j.L[k] >= sh - 1e-9)
+						printf("    worst tile x %d y %d\n", k % TILES, k / TILES);
+			/* it did something: a pinned bend moved a tile (at >= 0), a flown one bent the rate by 30 %, the mash
+			 * changed the place (asked for), the season and the weather */
+			og_state s1 = get_state(s);
+			int moved = mash ? (s1.placeB != s0.place || s1.pending >= 0) && s1.season != s0.season &&
+						   s1.weather != s0.weather
+				    : fly ? (rhi >= 1.3 * s0.speed_eff || rlo <= 0.7 * s0.speed_eff)
+					  : at >= 0;
+			int ok = (fly || sh <= JUMP_SHARE) && wr <= PAD_RATE_STEP && moved;
+			worst_rate = wr > worst_rate ? wr : worst_rate;
+			printf("  %-10s %-12s worst share %.3f (tile step %.4f of path %.4f, frame %3d; limit %.2f%s) rate step %.4f "
+			       "(rate %.2f..%.2f)  %s\n",
+			       PL[pi], mash ? "mash" : B[bi].name, sh, st, pa, at, JUMP_SHARE, fly ? ", flight: reported" : "", wr,
+			       rlo, rhi, ok ? "ok" : moved ? "OVER" : "NO EFFECT");
+			if (!ok) {
+				bad++;
+				size_t l = strlen(why);
+				snprintf(why + l, sizeof(why) - l, "%s%s %s", bad > 1 ? "; " : "", PL[pi], mash ? "mash" : B[bi].name);
+			}
+			frame_free(&j.prev);
+			obs_source_release(s);
+		}
+	}
+	printf("  worst per-step rate change %.4f (limit %.2f)\n", worst_rate, PAD_RATE_STEP);
+	if (bad)
+		FAILF(c, "%d jump: %s", bad, why);
+	printf("PASS %s\n", c);
+out:
+	return;
+}
+
+/* pad_clamp: steer held full down + left for 5 s in flight on old_growth, mushroom, dunes, gully and redwood: the
+ * camera (og_state cam_y) never goes under the ground bound at its x (og_pad_floor - clearance), and once the
+ * stick is fully in (after 1 s) never under og_pad_floor (the bound + clearance), and it does get down to it
+ * (within 0.05 u) */
+static void case_pad_clamp(void)
+{
+	const char *c = "pad_clamp";
+	static const char *PL[5] = {"old_growth", "mushroom", "dunes", "gully", "redwood"};
+	for (int pi = 0; pi < 5; pi++) {
+		obs_source_t *s = make_source("og_padc", PL[pi], NULL);
+		double worst = 1e9, closest = 1e9, y0 = get_state(s).camZ;
+		(void)y0;
+		for (int n = 1; n <= 300; n++) {
+			pad_in(s, "{\"lx\":-1,\"ly\":-1}");
+			wait_tick();
+			calldata_t cd = {0};
+			proc_handler_call(obs_source_get_proc_handler(s), "og_state", &cd);
+			const char *jj = calldata_string(&cd, "json");
+			double cy = json_num(jj, "cam_y", 0), fl = json_num(jj, "floor", 0);
+			calldata_free(&cd);
+			double m = cy - fl;
+			if (cy < fl - OG_PAD_CLEAR - 1e-4) /* in the ground */
+				worst = m < worst ? m : worst;
+			if (n > 60) {
+				worst = m < worst ? m : worst;
+				closest = m < closest ? m : closest;
+			}
+		}
+		printf("  %-10s camera over the floor: least %.4f u (after 1 s closest %.4f u)\n", PL[pi], worst, closest);
+		obs_source_release(s);
+		if (!(worst >= -1e-3))
+			FAILF(c, "%s: the camera went %.4f u under the floor", PL[pi], -worst);
+		if (!(closest <= 0.05))
+			FAILF(c, "%s: steer down never got the camera to the floor (closest %.4f u)", PL[pi], closest);
+	}
+	printf("PASS %s\n", c);
+out:
+	return;
+}
+
+/* pad_rest: two sources flown in lockstep (created together), one sent og_pad {} every frame (and once a key with
+ * only unknown names): 600 frames, with a weather change on both at frame 200, bit-identical */
+static void case_pad_rest(void)
+{
+	const char *c = "pad_rest";
+	obs_source_t *a = make_source("og_rest_a", "old_growth", NULL), *b = make_source("og_rest_b", "old_growth", NULL);
+	int diff_at = -1;
+	for (int n = 1; n <= 600 && diff_at < 0; n++) {
+		pad_in(b, n == 50 ? "{\"nope\":1}" : "{}");
+		if (n == 200) {
+			set_str(a, "weather", "rain");
+			set_str(b, "weather", "rain");
+		}
+		wait_tick();
+		frame fa = render(a, 1), fb = render(b, 1);
+		if (fa.w != fb.w || fa.h != fb.h || memcmp(fa.rgb, fb.rgb, (size_t)fa.w * fa.h * 3))
+			diff_at = n;
+		frame_free(&fa);
+		frame_free(&fb);
+	}
+	obs_source_release(a);
+	obs_source_release(b);
+	printf("  600 frames: %s\n", diff_at < 0 ? "bit-identical" : "differ");
+	if (diff_at >= 0)
+		FAILF(c, "frames differ from frame %d", diff_at);
+	printf("PASS %s\n", c);
+out:
+	return;
+}
+
 int main(int argc, char **argv)
 {
 	if (argc < 3) {
@@ -2785,7 +3014,10 @@ int main(int argc, char **argv)
 		     {"steady", case_steady},
 		     {"compile", case_compile},
 		     {"parity", case_parity},
-		     {"looks", case_looks}};
+		     {"looks", case_looks},
+		     {"pad_jump", case_pad_jump},
+		     {"pad_clamp", case_pad_clamp},
+		     {"pad_rest", case_pad_rest}};
 	int ran = 0;
 	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
 		if ((!strcmp(cases[i].name, "sweep") || !strcmp(cases[i].name, "steady") || !strcmp(cases[i].name, "compile") ||

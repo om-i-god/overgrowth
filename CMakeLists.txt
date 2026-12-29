@@ -41,6 +41,7 @@ endfunction()
 
 og_test(audio)
 og_test(world)
+og_test(pad)
 
 # og_obs_module(<target> <data dir> <sources...>): an OBS plugin module linked against og_core.
 # macOS: <target>.plugin bundle with <data dir> in Contents/Resources. Windows: <target>.dll staged as

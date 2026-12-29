@@ -1060,6 +1060,113 @@ static void audio_mapping(void)
 	CHECK(near(s.T, 0.05, 1e-6) && isfinite(s.rate) && isfinite(s.lift) && isfinite(s.sway), "T %g, NaN-safe", s.T);
 }
 
+
+/* the controller's flight hooks: at rest nothing changes; steer / look offset the camera; full down stops at the
+ * floor (over the ground at the camera's x); mist thickens the fog, bloom adds to the shafts; the speed bend and
+ * surge bend the rate inside its clamp and cap; the pad flash lifts the light without music */
+static void pad_hooks(void)
+{
+	static const int PL[4] = {0, 3, 9, 17};
+	for (int pi = 0; pi < 4; pi++)
+		for (int zi = 0; zi < 40; zi++) {
+			og_wstate s;
+			og_world_init(&s, 1);
+			s.place = s.placeB = PL[pi];
+			s.camZ = 300 + zi * 37.3;
+			float pa[OG_NPARAM][4], pb[OG_NPARAM][4];
+			og_world_params(&s, pa, pb);
+			og_cam c0 = og_camera(&s, pa, pb);
+			og_frame_uniforms u0, u1;
+			og_cam fc;
+			og_frame(&s, 480, 270, &u0, &fc);
+			s.pad = (og_pad_out){0, 0, 0, 1, 0, 0, 0, 0};
+			og_cam r = og_camera(&s, pa, pb);
+			CHECK(r.x == c0.x && r.y == c0.y && r.z == c0.z && r.yaw == c0.yaw && r.slope == c0.slope && r.hz == c0.hz, "place %d z %g: the pad at rest moved the camera", PL[pi], s.camZ);
+			s.pad.steer_x = 1;
+			og_cam cx = og_camera(&s, pa, pb);
+			CHECK(near(cx.x, c0.x + OG_PAD_STEER_X, 1e-4), "steer x: cam.x %g (want %g)", cx.x, c0.x + OG_PAD_STEER_X);
+			float fl = og_pad_floor(&s, cx.x, s.camZ, pa, pb);
+			CHECK(cx.y >= fl - 1e-4f, "steer x: cam.y %g under the floor %g", cx.y, fl);
+			s.pad.steer_x = 0;
+			s.pad.steer_y = 1;
+			og_cam cu = og_camera(&s, pa, pb);
+			CHECK(cu.y >= c0.y + OG_PAD_STEER_UP - 1e-3f, "steer up: cam.y %g (want >= %g)", cu.y, c0.y + OG_PAD_STEER_UP);
+			s.pad.steer_y = -1;
+			s.pad.steer_x = -1;
+			og_cam cd = og_camera(&s, pa, pb);
+			fl = og_pad_floor(&s, cd.x, s.camZ, pa, pb);
+			CHECK(near(cd.y, fl, 1e-4) || cd.y > fl, "steer down-left: cam.y %g, floor %g", cd.y, fl);
+			CHECK(cd.y < c0.y || near(c0.y, fl, 1e-3) || c0.y < fl, "steer down did not lower the camera (%g -> %g)",
+			      c0.y, cd.y);
+			s.pad.steer_x = s.pad.steer_y = 0;
+			s.pad.look = -1;
+			og_cam cl = og_camera(&s, pa, pb);
+			CHECK(near(cl.yaw, c0.yaw - OG_PAD_LOOK, 1e-5) && cl.y == c0.y && cl.x == c0.x, "look: yaw %g (want %g)",
+			      cl.yaw, c0.yaw - OG_PAD_LOOK);
+			s.pad.look = 0;
+			s.pad.mist = 1;
+			s.pad.bloom = 1;
+			og_frame(&s, 480, 270, &u1, &fc);
+			CHECK(u1.fog[0] <= fminf(u0.fog[0], OG_PAD_FOG0) + 1e-4f && u1.fog[1] <= fminf(u0.fog[1], OG_PAD_FOG1) + 1e-4f,
+			      "mist: fog %g %g (bank %g %g)", u1.fog[0], u1.fog[1], OG_PAD_FOG0, OG_PAD_FOG1);
+			CHECK(near(u1.ray, u0.ray + 1, 1e-5), "bloom: ray %g (want %g)", u1.ray, u0.ray + 1);
+		}
+	/* the drive: at rest, the same as no pad (bit for bit) */
+	const float dt = 1.0f / 60;
+	og_wstate a, b;
+	og_world_init(&a, 1);
+	og_world_init(&b, 1);
+	for (int i = 0; i < 600; i++) {
+		float push = (i / 40) % 2 ? 1.0f : 0.2f, fl = (i % 30) == 0;
+		og_world_drive(&a, dt, push, fl, 0.5f, 0.7f, (i / 200) % 2);
+		b.pad = (og_pad_out){0, 0, 0, 1, 0, 0, 0, 0};
+		og_world_drive(&b, dt, push, fl, 0.5f, 0.7f, (i / 200) % 2);
+	}
+	CHECK(!memcmp(&a, &b, sizeof(a)), "the drive with the pad at rest differs from no pad");
+	/* speed bend: the rate goes to BASE x 2.5 (Speed 1, silence) */
+	og_world_init(&a, 1);
+	a.pad.speed_mul = 2.5f;
+	for (int i = 0; i < 600; i++)
+		og_world_drive(&a, dt, 0, 0, 0, 0, 0);
+	CHECK(near(a.rate, OG_BASE * 2.5, 1e-3), "speed bend rate %g (want %g)", a.rate, OG_BASE * 2.5);
+	/* surge without music: push term = surge (1 + 1.5); clamp at 7.5 x BASE with Speed 3 x 2.5 */
+	og_world_init(&a, 1);
+	a.pad.surge = 1;
+	for (int i = 0; i < 900; i++)
+		og_world_drive(&a, dt, 0, 0, 0, 0, 1);
+	CHECK(near(a.rate, OG_BASE * 2.5, 1e-3), "surge (music 0, Hold) rate %g (want %g)", a.rate, OG_BASE * 2.5);
+	og_world_init(&a, 1);
+	a.speed = 3;
+	a.pad.speed_mul = 2.5f;
+	a.pad.surge = 1;
+	double worst = 0;
+	float prev = 0;
+	for (int i = 0; i < 1200; i++) {
+		og_world_drive(&a, dt, 0, 0, 0, 0, 0);
+		if (i) {
+			double r = fabs(a.rate - prev) / prev;
+			worst = r > worst ? r : worst;
+		}
+		prev = a.rate;
+	}
+	CHECK(near(a.rate, OG_BASE * OG_PAD_RATE_MAX, 1e-3), "clamped rate %g (want %g)", a.rate, OG_BASE * OG_PAD_RATE_MAX);
+	CHECK(worst <= 0.05, "bend + surge: worst per-step rate change %.4f", worst);
+	/* slow bend at Speed 0.25: >= 0.1 x setting */
+	og_world_init(&a, 1);
+	a.speed = 0.25f;
+	a.pad.speed_mul = 0.25f;
+	for (int i = 0; i < 900; i++)
+		og_world_drive(&a, dt, 0, 0, 0, 0, 0);
+	CHECK(a.rate >= OG_PAD_RATE_MIN * OG_BASE * 0.25 - 1e-4 && near(a.rate, OG_BASE * 0.25 * 0.25, 1e-3),
+	      "slow bend rate %g", a.rate);
+	/* pad flash lifts the light with music 0 */
+	og_world_init(&a, 1);
+	a.pad.flash = 1;
+	og_world_drive(&a, dt, 0, 0, 0, 0, 0);
+	og_world_drive(&a, dt, 0, 0, 0, 0, 0);
+	CHECK(a.lift > 0.3f, "pad flash: lift %g", a.lift);
+}
+
 int main(void)
 {
 	if (!load_fixture())
@@ -1083,6 +1190,7 @@ int main(void)
 	journey_off_target();
 	migrate_look();
 	audio_mapping();
+	pad_hooks();
 	if (fails) {
 		printf("%d failure(s)\n", fails);
 		return 1;

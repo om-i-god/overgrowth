@@ -27,6 +27,7 @@
 #include "obs/og_pixel.h"
 #include "obs/og_listen.h"
 #include "obs/og_migrate.h"
+#include "obs/og_source.h"
 
 #define T_(s) obs_module_text(s)
 #define OG_JOURNEY OG_NPLACES /* `want`: Journey */
@@ -35,6 +36,7 @@
 #define OG_HK_PREV (OG_NPLACES + 1)
 #define OG_HK_JOURNEY (OG_NPLACES + 2)
 #define OG_NHOTKEYS (OG_NPLACES + 3)
+#define OG_KEY_RANDOM (OG_NPLACES + 3) /* og_place_key: a random place, never the current one */
 #define OG_GLIDE_S 3.0f   /* time / season / weather palette glide */
 #define OG_NIGHT_TAU 1.0f /* Drift: the stars ease toward the reference's snapped night value */
 #define OG_AZ_TAU 1.5f    /* Drift: the sun / moon azimuth eases across the reference's dusk/night switches */
@@ -84,10 +86,16 @@ struct og_source {
 	int want;       /* the place asked for (setting or hotkey), OG_JOURNEY = Journey */
 	int place_seen; /* the `place` setting last read: only a change of the setting moves `want` */
 	og_view_req view;
+	/* the controller (og_source_pad / og_source_cue, any thread): the latest raw input and the cues waiting */
+	og_pad_in pad_in;
+	int pad_in_new, cue_flash, cue_bloom, cue_home, cue_keep;
+	unsigned cue_rng; /* place_random */
 	struct {
 		int place, placeB, pending, target, journey, season, weather, w, h, iw, ih, frozen;
 		double band0, band1, camZ, T;
 		float time, rate, lift, sway, glide, covw;
+		float cam_x, cam_y, cam_yaw, floor; /* the camera (with the pad's offsets) and og_pad_floor under it */
+		og_pad_out pad;
 		int nbf, nb, nf; /* the last drawn frame's on-screen birds + fireflies, birds, fireflies (og_state) */
 	} pub;
 	volatile long width, height;    /* get_width/get_height, any thread */
@@ -97,6 +105,7 @@ struct og_source {
 	og_hotkey hk[OG_NHOTKEYS];
 
 	/* graphics thread */
+	og_pad pad; /* the controller's eased model (stepped every tick; its output is world.pad) */
 	og_wstate world;
 	double forced_dt;
 	int frozen;  /* og_view "frozen":1: the clock stops (camZ, T, Drift) */
@@ -295,6 +304,35 @@ static void og_update(void *data, obs_data_t *st)
 
 /* ------------------------------------------------------------------------------------------- hotkeys / procs */
 
+/* a place key (hotkey or cue, any thread): `which` = a place, OG_HK_NEXT / PREV / JOURNEY or OG_KEY_RANDOM */
+static void og_place_key(og_source *f, int which)
+{
+	pthread_mutex_lock(&f->mu);
+	/* next / previous step from the place asked for; while Journey runs, from where it is heading (the band's
+	 * place or a pending request), so Journey-off never grows a return trip to the place being left */
+	int base = f->want == OG_JOURNEY ? f->pub.target : f->want;
+	if (base < 0 || base >= OG_NPLACES)
+		base = 0;
+	if (which < OG_NPLACES) {
+		f->want = which;
+	} else if (which == OG_HK_NEXT) {
+		f->want = (base + 1) % OG_NPLACES;
+	} else if (which == OG_HK_PREV) {
+		f->want = (base + OG_NPLACES - 1) % OG_NPLACES;
+	} else if (which == OG_KEY_RANDOM) { /* any place but the one it is at or heading to */
+		unsigned x = f->cue_rng;
+		x ^= x << 13;
+		x ^= x >> 17;
+		x ^= x << 5;
+		f->cue_rng = x;
+		int r = (int)(x % (OG_NPLACES - 1));
+		f->want = r >= base ? r + 1 : r;
+	} else { /* Journey on / off (off stays on the place Journey is heading to) */
+		f->want = f->want == OG_JOURNEY ? base : OG_JOURNEY;
+	}
+	pthread_mutex_unlock(&f->mu);
+}
+
 static void og_hotkey_cb(void *data, obs_hotkey_id id, obs_hotkey_t *hotkey, bool pressed)
 {
 	(void)id;
@@ -302,22 +340,7 @@ static void og_hotkey_cb(void *data, obs_hotkey_id id, obs_hotkey_t *hotkey, boo
 	og_hotkey *k = data;
 	if (!pressed || !k || !k->f)
 		return;
-	og_source *f = k->f;
-	pthread_mutex_lock(&f->mu);
-	/* next / previous step from the place asked for; while Journey runs, from where it is heading (the band's
-	 * place or a pending request), so Journey-off never grows a return trip to the place being left */
-	int base = f->want == OG_JOURNEY ? f->pub.target : f->want;
-	if (base < 0 || base >= OG_NPLACES)
-		base = 0;
-	if (k->which < OG_NPLACES)
-		f->want = k->which;
-	else if (k->which == OG_HK_NEXT)
-		f->want = (base + 1) % OG_NPLACES;
-	else if (k->which == OG_HK_PREV)
-		f->want = (base + OG_NPLACES - 1) % OG_NPLACES;
-	else /* Journey on / off (off stays on the place Journey is heading to) */
-		f->want = f->want == OG_JOURNEY ? base : OG_JOURNEY;
-	pthread_mutex_unlock(&f->mu);
+	og_place_key(k->f, k->which);
 }
 
 static void og_register_hotkeys(og_source *f)
@@ -356,12 +379,17 @@ static void og_proc_state(void *data, calldata_t *cd)
 		    "{\"place\":%d,\"placeB\":%d,\"band\":[%.6f,%.6f],\"band_active\":%d,\"pending\":%d,\"journey\":%d,"
 		    "\"time\":%.6f,\"season\":%d,\"weather\":%d,\"camZ\":%.6f,\"T\":%.6f,\"speed_eff\":%.6f,"
 		    "\"lift\":%.6f,\"sway\":%.6f,\"glide\":%.6f,\"frozen\":%d,\"w\":%d,\"h\":%d,\"iw\":%d,\"ih\":%d,"
-		    "\"nbf\":%d,\"nb\":%d,\"nf\":%d,\"covw\":%.6f}",
+		    "\"nbf\":%d,\"nb\":%d,\"nf\":%d,\"covw\":%.6f,\"cam_x\":%.6f,\"cam_y\":%.6f,\"cam_yaw\":%.6f,"
+		    "\"floor\":%.6f,\"steer_x\":%.6f,\"steer_y\":%.6f,\"look\":%.6f,\"speed_mul\":%.6f,"
+		    "\"surge\":%.6f,\"mist\":%.6f,\"bloom\":%.6f,\"flash\":%.6f}",
 		    f->pub.place, f->pub.placeB, f->pub.band0, f->pub.band1, f->pub.band0 < OG_BAND_NONE ? 1 : 0,
 		    f->pub.pending, f->pub.journey, (double)f->pub.time, f->pub.season, f->pub.weather, f->pub.camZ,
 		    f->pub.T, (double)f->pub.rate, (double)f->pub.lift, (double)f->pub.sway, (double)f->pub.glide,
 		    f->pub.frozen, f->pub.w, f->pub.h, f->pub.iw, f->pub.ih, f->pub.nbf, f->pub.nb, f->pub.nf,
-		    (double)f->pub.covw);
+		    (double)f->pub.covw, (double)f->pub.cam_x, (double)f->pub.cam_y, (double)f->pub.cam_yaw,
+		    (double)f->pub.floor, (double)f->pub.pad.steer_x, (double)f->pub.pad.steer_y, (double)f->pub.pad.look,
+		    (double)f->pub.pad.speed_mul, (double)f->pub.pad.surge, (double)f->pub.pad.mist, (double)f->pub.pad.bloom,
+		    (double)f->pub.pad.flash);
 	pthread_mutex_unlock(&f->mu);
 	calldata_set_string(cd, "json", j.array);
 	dstr_free(&j);
@@ -451,12 +479,163 @@ static void og_proc_view(void *data, calldata_t *cd)
 	pthread_mutex_unlock(&f->mu);
 }
 
+/* the controller: og_source_pad / og_source_cue (og_source.h), and the procs that call them */
+
+void og_source_pad(og_source *f, const og_pad_in *in)
+{
+	if (!f || !in)
+		return;
+	pthread_mutex_lock(&f->mu);
+	f->pad_in = *in;
+	f->pad_in_new = 1;
+	pthread_mutex_unlock(&f->mu);
+}
+
+/* a settings cue, applied on the UI thread through obs_source_update (the properties dialog follows; og_update
+ * reads it, and the tick glides to it as for a typed change) */
+enum { OG_SC_SEASON_NEXT, OG_SC_SEASON_PREV, OG_SC_WEATHER_NEXT, OG_SC_WEATHER_PREV, OG_SC_TIME_NEXT, OG_SC_HOLD, OG_SC_SPEED };
+typedef struct og_setting_ctx {
+	obs_weak_source_t *weak;
+	int cue;
+	double value; /* OG_SC_SPEED */
+} og_setting_ctx;
+
+/* the id after (or before) cur in a list of n ids (an unknown cur counts as index 0) */
+static const char *og_cycle(const char *cur, int n, int extra_drift, const char *(*id)(int), int dir)
+{
+	int m = n + (extra_drift ? 1 : 0), i = 0;
+	for (int k = 0; k < m; k++)
+		if (cur && !strcmp(cur, k < n ? id(k) : "drift"))
+			i = k;
+	i = ((i + dir) % m + m) % m;
+	return i < n ? id(i) : "drift";
+}
+
+static void og_setting_task(void *param)
+{
+	og_setting_ctx *ctx = param;
+	obs_source_t *src = obs_weak_source_get_source(ctx->weak);
+	if (src) {
+		obs_data_t *st = obs_source_get_settings(src);
+		obs_data_t *d = obs_data_create();
+		switch (ctx->cue) {
+		case OG_SC_SEASON_NEXT:
+		case OG_SC_SEASON_PREV:
+			obs_data_set_string(d, "season", og_cycle(obs_data_get_string(st, "season"), OG_NSEASONS, 0, og_season_id,
+								  ctx->cue == OG_SC_SEASON_NEXT ? 1 : -1));
+			break;
+		case OG_SC_WEATHER_NEXT:
+		case OG_SC_WEATHER_PREV:
+			obs_data_set_string(d, "weather", og_cycle(obs_data_get_string(st, "weather"), OG_NWEATHERS, 0,
+								   og_weather_id, ctx->cue == OG_SC_WEATHER_NEXT ? 1 : -1));
+			break;
+		case OG_SC_TIME_NEXT: /* dawn, day, golden, dusk, night, drift, dawn ... */
+			obs_data_set_string(d, "time", og_cycle(obs_data_get_string(st, "time"), OG_NTIMES, 1, og_time_id, 1));
+			break;
+		case OG_SC_HOLD:
+			obs_data_set_bool(d, "hold", !obs_data_get_bool(st, "hold"));
+			break;
+		case OG_SC_SPEED:
+			obs_data_set_double(d, "speed", ctx->value);
+			break;
+		}
+		obs_data_release(st);
+		obs_source_update(src, d);
+		obs_data_release(d);
+		obs_source_update_properties(src);
+		obs_source_release(src);
+	}
+	obs_weak_source_release(ctx->weak);
+	bfree(ctx);
+}
+
+static void og_setting_queue(og_source *f, int cue, double value)
+{
+	og_setting_ctx *ctx = bmalloc(sizeof(*ctx));
+	ctx->weak = obs_source_get_weak_source(f->self);
+	ctx->cue = cue;
+	ctx->value = value;
+	obs_queue_task(OBS_TASK_UI, og_setting_task, ctx, false);
+}
+
+int og_source_cue(og_source *f, const char *w)
+{
+	if (!f || !w)
+		return 0;
+	static const struct {
+		const char *name;
+		int setting; /* an OG_SC_* cue, or -1 */
+		int place;   /* an og_place_key, or -1 */
+	} C[] = {{"place_next", -1, OG_HK_NEXT},
+		 {"place_prev", -1, OG_HK_PREV},
+		 {"place_random", -1, OG_KEY_RANDOM},
+		 {"journey", -1, OG_HK_JOURNEY},
+		 {"season_next", OG_SC_SEASON_NEXT, -1},
+		 {"season_prev", OG_SC_SEASON_PREV, -1},
+		 {"weather_next", OG_SC_WEATHER_NEXT, -1},
+		 {"weather_prev", OG_SC_WEATHER_PREV, -1},
+		 {"time_next", OG_SC_TIME_NEXT, -1},
+		 {"hold", OG_SC_HOLD, -1}};
+	for (size_t i = 0; i < sizeof(C) / sizeof(C[0]); i++)
+		if (!strcmp(w, C[i].name)) {
+			if (C[i].place >= 0)
+				og_place_key(f, C[i].place);
+			else
+				og_setting_queue(f, C[i].setting, 0);
+			return 1;
+		}
+	int *flag = !strcmp(w, "flash")	       ? &f->cue_flash
+		    : !strcmp(w, "bloom")      ? &f->cue_bloom
+		    : !strcmp(w, "home")       ? &f->cue_home
+		    : !strcmp(w, "keep_speed") ? &f->cue_keep
+					       : NULL;
+	if (!flag) {
+		blog(LOG_WARNING, "[overgrowth] og_cue: unknown cue '%s'", w);
+		return 0;
+	}
+	pthread_mutex_lock(&f->mu);
+	*flag = 1;
+	pthread_mutex_unlock(&f->mu);
+	return 1;
+}
+
+/* og_pad(in string json): {"lx":..,"ly":..,"rx":..,"ry":..,"surge":..,"mist":..}; a missing key = 0, {} = rest */
+static void og_proc_pad(void *data, calldata_t *cd)
+{
+	const char *j = calldata_string(cd, "json");
+	static const char *K[OG_PAD_NCH] = {"lx", "ly", "rx", "ry", "surge", "mist"};
+	float v[OG_PAD_NCH] = {0};
+	for (int i = 0; i < OG_PAD_NCH; i++) {
+		double n = 0;
+		char s[8];
+		if (og_json_get(j, K[i], &n, s, sizeof(s)) == 1 && isfinite(n))
+			v[i] = (float)n;
+	}
+	og_pad_in in = {v[0], v[1], v[2], v[3], v[4], v[5]};
+	og_source_pad(data, &in);
+}
+
+/* og_cue(in string what): og_source_cue */
+static void og_proc_cue(void *data, calldata_t *cd)
+{
+	og_source_cue(data, calldata_string(cd, "what"));
+}
+
 /* ------------------------------------------------------------------------------------------- lifecycle */
 
 static void og_publish(og_source *f)
 {
 	const og_wstate *s = &f->world;
+	float pa[OG_NPARAM][4], pb[OG_NPARAM][4];
+	og_world_params(s, pa, pb);
+	og_cam cam = og_camera(s, pa, pb);
+	float floor_y = og_pad_floor(s, cam.x, cam.z, pa, pb);
 	pthread_mutex_lock(&f->mu);
+	f->pub.cam_x = cam.x;
+	f->pub.cam_y = cam.y;
+	f->pub.cam_yaw = cam.yaw;
+	f->pub.floor = floor_y;
+	f->pub.pad = s->pad;
 	f->pub.place = s->place;
 	f->pub.placeB = s->placeB;
 	f->pub.pending = s->pending;
@@ -500,6 +679,8 @@ static void *og_create(obs_data_t *settings, obs_source_t *source)
 	unsigned rng = seed && *seed ? ((unsigned)strtoul(seed, NULL, 10) | 1u)
 				     : ((unsigned)(os_gettime_ns() ^ ((uintptr_t)f >> 4)) | 1u);
 	og_world_init(&f->world, rng);
+	og_pad_init(&f->pad);
+	f->cue_rng = (rng * 2654435761u) | 1u;
 	f->listen = og_listen_create();
 	og_migrate(settings);
 	og_update(f, settings);
@@ -541,6 +722,8 @@ static void *og_create(obs_data_t *settings, obs_source_t *source)
 	proc_handler_add(ph, "void og_state(out string json)", og_proc_state, f);
 	proc_handler_add(ph, "void og_feed(in string pattern)", og_proc_feed, f);
 	proc_handler_add(ph, "void og_view(in string json)", og_proc_view, f);
+	proc_handler_add(ph, "void og_pad(in string json)", og_proc_pad, f);
+	proc_handler_add(ph, "void og_cue(in string what)", og_proc_cue, f);
 	return f;
 }
 
@@ -712,7 +895,37 @@ static void og_tick(void *data, float seconds)
 	int from_setting = want == f->place_seen;
 	og_view_req view = f->view;
 	f->view.set = 0;
+	og_pad_in pin = f->pad_in;
+	int pin_new = f->pad_in_new, c_flash = f->cue_flash, c_bloom = f->cue_bloom, c_home = f->cue_home,
+	    c_keep = f->cue_keep;
+	f->pad_in_new = f->cue_flash = f->cue_bloom = f->cue_home = f->cue_keep = 0;
 	pthread_mutex_unlock(&f->mu);
+
+	/* the controller: input and cues into the eased model; Keep speed moves the bend into the Speed setting in
+	 * this same frame (the flight's eased speed takes the factor the bend gives up: the rate does not change) */
+	if (pin_new)
+		og_pad_set(&f->pad, &pin);
+	if (c_home)
+		og_pad_home(&f->pad);
+	if (c_bloom)
+		og_pad_cue_bloom(&f->pad);
+	if (c_flash)
+		og_pad_cue_flash(&f->pad);
+	if (c_keep) {
+		float m = f->pad.out.speed_mul, want_sp = p.speed * m;
+		float ns = clampf(want_sp, 0.25f, 3.0f);
+		if (!(ns >= 0.25f))
+			ns = p.speed;
+		og_pad_rebase_speed(&f->pad, want_sp / ns);
+		if (s->speed_e > 0.0f)
+			s->speed_e *= ns / p.speed;
+		p.speed = ns;
+		pthread_mutex_lock(&f->mu);
+		f->params.speed = ns; /* until the writeback's update reads it back */
+		pthread_mutex_unlock(&f->mu);
+		og_setting_queue(f, OG_SC_SPEED, ns);
+	}
+	og_pad_step(&f->pad, dt, &s->pad);
 
 	s->speed = p.speed;
 	s->growin_s = p.growin;

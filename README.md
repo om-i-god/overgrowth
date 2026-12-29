@@ -91,6 +91,47 @@ A place chosen by hotkey shows up in the Place setting too. While Journey runs, 
 Place and Journey above: about 2 s, or after the grow-in already under way): bind keys a little ahead of the
 song.
 
+## Controller
+
+A game controller can play Overgrowth. Every bend eases in and glides back when you let go, so nothing on
+screen jumps. Hits only flash the light.
+
+| Control | What it does |
+| --- | --- |
+| Left stick | **Steer**: the camera drifts sideways (about 2.5 units) and up or down (from just over the grass up to about 3 units over the canopy), and eases home when you let go |
+| Right stick ↔ | **Look**: the camera turns its head left or right, and springs back |
+| Right stick ↕ | **Speed bend**: up flies faster (up to 2.5×), down slows nearly to a drift (0.25×), and it springs back |
+| R2 (hold) | **Surge**: a forward burst that swells in and fades out like the music's push |
+| L2 (hold) | **Mist**: fog swells in while held and eases out on release |
+| D-pad ◀ ▶ | previous / next place (it grows in) |
+| D-pad ▲ ▼ | next / previous season |
+| L / R | previous / next weather |
+| A (right face) | **Flash**: a light hit, like a kick drum |
+| X (top face) | **Hold** on / off |
+| Y (left face) | **Light bloom**: the light shafts swell, then ease back over about a second |
+| B (bottom face) | **Home**: every bend glides back to rest (a control you are still holding waits until you let it go) |
+| SELECT | a random place (never the one you are in) |
+| START | Journey on / off |
+| L3 click | next time of day: dawn → day → golden → dusk → night → drift → dawn |
+| R3 click | **Keep speed**: the speed bend becomes the Speed setting |
+
+Place, season, weather, time, Hold, Journey and Speed changes go through the source's settings, so the
+Properties dialog follows them. They use the same eased paths as a typed change: a place grows in and the
+others glide over 3 s. A change made while one is still under way waits for it to finish, and the latest
+one wins.
+
+Overgrowth takes controller input through two procs on the source. Recur's dock and Overgrowth's own
+controller reader both use them, and a script can call them too:
+
+- `void og_pad(in string json)`: the raw stick and trigger values as
+  `{"lx":0,"ly":0,"rx":0,"ry":0,"surge":0,"mist":0}`. Sticks run from -1 to 1, with up and right positive
+  (`lx`/`ly` steer, `rx` looks, `ry` bends the speed). Triggers run from 0 to 1 (`surge` is R2, `mist` is L2).
+  A missing key reads as 0, and `{}` puts everything at rest. Send it whenever the input changes, or every
+  frame.
+- `void og_cue(in string what)`: one press. `what` is one of `place_next`, `place_prev`, `place_random`,
+  `season_next`, `season_prev`, `weather_next`, `weather_prev`, `time_next`, `flash`, `hold`, `bloom`,
+  `home`, `journey` or `keep_speed`.
+
 ## Audio
 
 Under **Audio** in the Properties, **Audio source** names the OBS audio source Overgrowth listens to
