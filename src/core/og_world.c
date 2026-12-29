@@ -368,6 +368,8 @@ float og_center_y(const og_wstate *s, double z, const float pa[][4], const float
 	return (float)center_y(s, z, pa, pb);
 }
 
+static double cor_reach(const float *l, const float *r, double h0, double cref, int dir, double far);
+
 og_cam og_camera(const og_wstate *s, const float pa[][4], const float pb[][4])
 {
 	double z = s->camZ;
@@ -394,18 +396,44 @@ og_cam og_camera(const og_wstate *s, const float pa[][4], const float pb[][4])
 	c.hz = (float)(ha + (hb - ha) * pw);
 	const og_pad_out *pd = &s->pad;
 	if (pd->steer_x != 0.0f || pd->steer_y != 0.0f || pd->look != 0.0f) {
-		/* the controller: sideways and up / down (down to the floor over the ground at the new x), and a yaw turn */
+		/* the controller: sideways and up / down inside the clear corridor (og_world.h, OG_PAD_COR_*), down to the
+		 * floor over the ground, and a yaw turn */
 		double sx = clampd(pd->steer_x, -1, 1), sy = clampd(pd->steer_y, -1, 1);
-		c.x = (float)(path_x(z) + sx * OG_PAD_STEER_X);
-		double fl = og_pad_floor(s, c.x, z, pa, pb), y0 = y + eye;
+		float tl[OG_PAD_COR_NB], tr[OG_PAD_COR_NB];
+		const float *cl = s->pad_cor_l, *cr = s->pad_cor_r;
+		if (!s->pad_cor_on) {
+			og_pad_corridor(s, pa, pb, tl, tr);
+			cl = tl;
+			cr = tr;
+		}
+		double y0 = y + eye, bz = gz(z) * p[3][3] + (p[9][2] > 0 ? ledge(z) * p[9][2] : 0), hb0 = y0 - bz;
+		/* up / down stop before any height where the path centre is less clear than it is at rest (cref) */
+		double cref = fmin(0.0, fmin(og_pad_corridor_at(cl, (float)hb0), og_pad_corridor_at(cr, (float)hb0)));
+		double up = cor_reach(cl, cr, hb0, cref, 1, OG_PAD_STEER_UP), dn = cor_reach(cl, cr, hb0, cref, -1, 1e3);
+		/* sideways: full stick reaches the corridor's edge on that side. Where the path centre itself is
+		 * blocked at a height by a shape on the other side (only ever at the rest camera's own height: up / down
+		 * never go there), the reach shrinks by the blockage, so it eases rather than snapping */
+#define OG_PAD_LAT(hh)                                                                                       \
+	(fmax(0.0, fmin((double)OG_PAD_STEER_X,                                                                \
+			og_pad_corridor_at(sx < 0 ? cl : cr, (float)(hh)) -                                     \
+				fmax(0.0, -fmin(og_pad_corridor_at(cl, (float)(hh)), og_pad_corridor_at(cr, (float)(hh)))))))
+		/* the reach at the rest height (lat_a) puts the floor under x_a; then the height; then the reach at
+		 * that height (lat_b). The camera takes the smaller: the ground bound only rises outward within the
+		 * steer's reach (og_pad_floor), so the nearer x is never under the floor the height was built on */
+		double lat_a = OG_PAD_LAT(hb0);
+		double fl = og_pad_floor(s, (float)(path_x(z) + sx * lat_a), z, pa, pb);
 		/* the floor is a bound: the reference's own camera can sit under it (it never meets the ground). So
 		 * when it does, the floor rises from the camera's height to the bound with the steer down / sideways
 		 * (w), and the pad never steps the camera at its first touch; full steer meets the bound. w is the
 		 * stick's reach sideways / down (og_pad's radial dead zone puts a held corner on the unit circle, so a full
 		 * corner is full steer too). */
 		double sd = sy < 0 ? -sy : 0, w = fmin(1.0, sqrt(sx * sx + sd * sd)), fe = fl > y0 ? y0 + (fl - y0) * w : fl;
-		double cy = sy >= 0 ? y0 + sy * OG_PAD_STEER_UP : y0 + ((fl < y0 ? fl : y0) - y0) * -sy;
+		double lo = fl > y0 - dn ? fl : y0 - dn;
+		double cy = sy >= 0 ? y0 + sy * up : y0 + ((lo < y0 ? lo : y0) - y0) * -sy;
 		c.y = (float)(cy > fe ? cy : fe);
+		double lat_b = OG_PAD_LAT(c.y - bz);
+#undef OG_PAD_LAT
+		c.x = (float)(path_x(z) + sx * (lat_a < lat_b ? lat_a : lat_b));
 		c.yaw = (float)(yaw + clampd(pd->look, -1, 1) * OG_PAD_LOOK);
 	}
 	return c;
@@ -445,6 +473,451 @@ float og_pad_floor(const og_wstate *s, float x, double z, const float pa[][4], c
 		g = t > g ? t : g;
 	}
 	return (float)(g + OG_PAD_CLEAR);
+}
+
+/* ---- the controller's clear corridor (og_world.h: OG_PAD_COR_*) -----------------------------------
+ *
+ * KEEP IN SYNC with data/effects/pixel.effect. The corridor is built from the very shapes the shader will draw on the
+ * slices ahead: their places, kinds and sizes come from the shader's own hashes, and only their outlines are
+ * bounded. Mirrored, line for line in float as the shader computes them:
+ *  - hu, hs2, u01, rk, hh, n1, n2, pathX, Gz, creek, ledge, fallsZ, terr, comp's density (cmx);
+ *  - trees(): cards on slices zi % 4 == 0 (march()'s lv == 2), cells of 2 u, the seed pick (rk 15 against Wb, SEED),
+ *    the clearing |cx - pc| >= ph = max(max(Pm4.x, Pm3.y + .35), 1) + .7 n1(zw .09 + 3), the density draw (rk 1
+ *    against min(tot cmx, .97)), the species draw (rk 2), water (only cypress stands in it), sc (rk 3), terr(cx),
+ *    nothing past |lx| 2.25 or outside ly -.1 .. 8;
+ *  - redwoods(): cells of 5.5 u, the density draw against dn min(cmx + .35, 1), W (rk 3), cx (rk 0), the clearing
+ *    1.5 W + 1, the trunk's width w(ly) exactly, its branch crowns (from ly 6) within w + 1.42;
+ *  - sunflowers(): even slices, rows of .62 u outside pw = .5 + 1.4 ss(.3, .7, n1(zw .04 + 2)), the density draw
+ *    (rk 0 against dn .92), H (rk 2).
+ * The outlines: PAD_TREE_R holds, per species, the farthest any part of a tree of size 1 reaches sideways from its
+ * trunk line, by height over its ground (h = -0.1 + 0.1 k); a tree of size sc is that table scaled by sc (every
+ * length in oak() .. cedar(), crown() and bare() is a multiple of sc; live oak's of min(sc, 1)). Measured over
+ * 5000 trees a species in both seasons (crowns and bare branches) with tests/og_shapes.h, the mirror of those shader
+ * functions; each entry is the largest of its neighbours plus 0.03. PAD_SUN_R: the farthest any part of a
+ * sunflower reaches from its row's x, by height over its ground (6000 x 4 sunflowers, plus 0.06). A change to any
+ * of these shader functions must be mirrored here and in tests/og_shapes.h, and the tables measured again: test_world's
+ * pad_corridor flies the mirror and fails when the camera enters a shape. */
+#define PAD_NH 109
+#define PAD_H0 (-0.1)
+#define PAD_DH 0.1
+static const float PAD_TREE_R[7][PAD_NH] = {
+	/* oak */
+	{0.47f, 0.47f, 0.47f, 0.43f, 0.40f, 0.39f, 0.38f, 0.37f, 0.37f, 0.38f, 0.38f, 0.39f, 0.40f, 0.41f, 0.74f,
+	 1.03f, 1.24f, 1.42f, 1.53f, 1.60f, 1.71f, 1.76f, 1.95f, 2.04f, 2.08f, 2.13f, 2.31f, 2.37f, 2.39f, 2.41f,
+	 2.42f, 2.42f, 2.43f, 2.43f, 2.46f, 2.46f, 2.46f, 2.45f, 2.41f, 2.33f, 2.30f, 2.24f, 2.11f, 2.02f, 1.97f,
+	 1.87f, 1.81f, 1.81f, 1.58f, 1.46f, 1.35f, 1.21f, 0.71f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f,
+	 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f,
+	 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f,
+	 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f,
+	 0.00f, 0.00f, 0.00f, 0.00f},
+	/* birch */
+	{0.50f, 0.51f, 0.52f, 0.53f, 0.54f, 0.55f, 0.56f, 0.57f, 0.58f, 0.59f, 0.60f, 0.61f, 0.62f, 0.63f, 0.64f,
+	 0.65f, 0.66f, 0.67f, 0.67f, 0.68f, 0.69f, 0.70f, 0.71f, 0.72f, 0.73f, 0.77f, 0.95f, 1.09f, 1.20f, 1.25f,
+	 1.31f, 1.34f, 1.35f, 1.37f, 1.37f, 1.37f, 1.36f, 1.36f, 1.37f, 1.37f, 1.37f, 1.37f, 1.37f, 1.36f, 1.36f,
+	 1.37f, 1.37f, 1.37f, 1.36f, 1.23f, 1.23f, 1.06f, 1.01f, 1.01f, 1.01f, 0.94f, 0.81f, 0.00f, 0.00f, 0.00f,
+	 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f,
+	 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f,
+	 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f,
+	 0.00f, 0.00f, 0.00f, 0.00f},
+	/* pine */
+	{0.11f, 0.11f, 0.11f, 0.11f, 0.11f, 1.37f, 1.37f, 1.37f, 1.29f, 1.21f, 1.14f, 1.15f, 1.15f, 1.15f, 1.14f,
+	 1.14f, 1.11f, 1.09f, 1.06f, 1.01f, 0.99f, 0.99f, 0.97f, 0.92f, 0.89f, 0.89f, 0.83f, 0.83f, 0.83f, 0.78f,
+	 0.76f, 0.72f, 0.69f, 0.69f, 0.66f, 0.62f, 0.60f, 0.60f, 0.56f, 0.56f, 0.50f, 0.49f, 0.49f, 0.45f, 0.42f,
+	 0.42f, 0.37f, 0.34f, 0.32f, 0.32f, 0.29f, 0.27f, 0.25f, 0.23f, 0.20f, 0.17f, 0.15f, 0.13f, 0.11f, 0.10f,
+	 0.09f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f,
+	 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f,
+	 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f,
+	 0.00f, 0.00f, 0.00f, 0.00f},
+	/* cypress */
+	{1.28f, 1.28f, 1.28f, 1.26f, 1.24f, 0.46f, 0.42f, 0.38f, 0.35f, 0.32f, 0.30f, 0.29f, 0.28f, 0.27f, 1.12f,
+	 1.21f, 1.22f, 1.22f, 1.22f, 1.22f, 1.22f, 1.22f, 1.22f, 1.30f, 1.81f, 1.97f, 2.08f, 2.11f, 2.15f, 2.16f,
+	 2.16f, 2.16f, 2.17f, 2.18f, 2.18f, 2.18f, 2.18f, 2.19f, 2.20f, 2.20f, 2.20f, 2.20f, 2.25f, 2.25f, 2.36f,
+	 2.44f, 2.44f, 2.44f, 2.37f, 2.36f, 2.40f, 2.40f, 2.40f, 2.38f, 2.41f, 2.41f, 2.41f, 2.38f, 2.38f, 2.29f,
+	 2.29f, 2.29f, 2.10f, 2.05f, 1.99f, 1.69f, 1.21f, 0.77f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f,
+	 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f,
+	 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f,
+	 0.00f, 0.00f, 0.00f, 0.00f},
+	/* live oak */
+	{0.59f, 0.59f, 0.59f, 0.55f, 0.52f, 0.80f, 1.19f, 1.46f, 1.58f, 1.78f, 1.86f, 1.96f, 2.03f, 2.07f, 2.10f,
+	 2.10f, 2.12f, 2.15f, 2.16f, 2.19f, 2.19f, 2.19f, 2.16f, 2.11f, 2.03f, 1.93f, 1.88f, 1.79f, 1.59f, 1.44f,
+	 0.87f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f,
+	 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f,
+	 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f,
+	 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f,
+	 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f,
+	 0.00f, 0.00f, 0.00f, 0.00f},
+	/* cedar */
+	{1.44f, 1.49f, 1.52f, 1.55f, 1.57f, 1.61f, 1.66f, 1.66f, 1.66f, 1.66f, 1.70f, 1.70f, 1.70f, 1.69f, 1.69f,
+	 1.67f, 1.66f, 1.65f, 1.65f, 1.64f, 1.63f, 1.55f, 1.51f, 1.50f, 1.50f, 1.43f, 1.37f, 1.32f, 1.26f, 1.20f,
+	 1.12f, 1.03f, 0.91f, 0.81f, 0.61f, 0.44f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f,
+	 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f,
+	 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f,
+	 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f,
+	 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f,
+	 0.00f, 0.00f, 0.00f, 0.00f},
+	/* oak with fungus brackets (Pm8.w > .2) */
+	{0.47f, 0.47f, 0.47f, 0.50f, 0.50f, 0.50f, 0.50f, 0.50f, 0.50f, 0.50f, 0.50f, 0.52f, 0.52f, 0.53f, 0.81f,
+	 0.96f, 1.23f, 1.42f, 1.53f, 1.67f, 1.80f, 1.83f, 2.03f, 2.03f, 2.06f, 2.15f, 2.32f, 2.38f, 2.38f, 2.41f,
+	 2.42f, 2.42f, 2.43f, 2.45f, 2.46f, 2.46f, 2.46f, 2.43f, 2.39f, 2.38f, 2.34f, 2.16f, 2.06f, 2.06f, 2.04f,
+	 1.97f, 1.77f, 1.77f, 1.57f, 1.51f, 1.25f, 1.09f, 0.89f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f,
+	 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f,
+	 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f,
+	 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f,
+	 0.00f, 0.00f, 0.00f, 0.00f},
+};
+static const float PAD_SUN_R[PAD_NH] = {0.18f, 0.18f, 0.18f, 0.33f, 0.42f, 0.43f, 0.43f, 0.43f, 0.43f, 0.43f,
+	0.42f, 0.42f, 0.42f, 0.42f, 0.44f, 0.46f, 0.46f, 0.46f, 0.46f, 0.46f, 0.46f, 0.46f, 0.46f, 0.45f, 0.46f,
+	0.46f, 0.46f, 0.44f, 0.40f, 0.34f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f,
+	0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f,
+	0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f,
+	0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f,
+	0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f,
+	0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f, 0.00f};
+static int band_exists(const og_wstate *s);
+
+/* the shader's hash and noise, in its float arithmetic */
+static uint32_t sh_hu(uint32_t x)
+{
+	x ^= x >> 16;
+	x *= 0x7feb352du;
+	x ^= x >> 15;
+	x *= 0x846ca68bu;
+	x ^= x >> 16;
+	return x;
+}
+static uint32_t sh_hs2(int a, int b) { return sh_hu((uint32_t)a * 0x8da6b343u ^ sh_hu((uint32_t)b * 0xd8163841u + 0x9e3779b9u)); }
+static float sh_u01(uint32_t h) { return (float)(h >> 8) * (1.0f / 16777216.0f); }
+static float sh_rk(uint32_t s, int k) { return sh_u01(sh_hu(s + (uint32_t)k * 0x9e3779b9u)); }
+static float sh_hh(int a, int b) { return sh_u01(sh_hs2(a, b)); }
+static float sh_mix(float a, float b, float t) { return a + (b - a) * t; }
+static float sh_ss(float a, float b, float x)
+{
+	float t = (x - a) / (b - a);
+	t = t < 0 ? 0 : (t > 1 ? 1 : t);
+	return t * t * (3.0f - 2.0f * t);
+}
+static float sh_n1(float x)
+{
+	float i = floorf(x), f = x - i;
+	f = f * f * (3.0f - 2.0f * f);
+	int c = (int)i;
+	return sh_mix(sh_hh(c, 7), sh_hh(c + 1, 7), f);
+}
+static float sh_n2(float px, float py)
+{
+	float ix = floorf(px), iy = floorf(py), fx = px - ix, fy = py - iy;
+	fx = fx * fx * (3.0f - 2.0f * fx);
+	fy = fy * fy * (3.0f - 2.0f * fy);
+	int cx = (int)ix, cy = (int)iy;
+	return sh_mix(sh_mix(sh_hh(cx, cy), sh_hh(cx + 1, cy), fx), sh_mix(sh_hh(cx, cy + 1), sh_hh(cx + 1, cy + 1), fx), fy);
+}
+static float sh_pathx(float z) { return 2.2f * sinf(z * .021f) + 1.1f * sinf(z * .047f + 1.3f) + .5f * sinf(z * .093f + 2.1f); }
+static float sh_gz(float z) { return 1.3f * sinf(z * .017f + .5f) + .6f * sinf(z * .041f + 2.0f) + .25f * sinf(z * .11f + 1.0f); }
+static float sh_ledge(float z)
+{
+	float u = z / 7.0f, k = floorf(u), f = u - k, c = k - 6.0f * floorf(k / 6.0f);
+	return c < 4.5f ? (c + sh_ss(.9f, .97f, f)) * .26f : 1.3f * (1.0f - sh_ss(0.0f, 1.0f, f));
+}
+/* terr(): the ground at (x, z) for params P; *water = its water level is above the ground (-1e4: no water) */
+static float sh_terr(const float P[OG_NPARAM][4], float x, float z, int *water)
+{
+	float pc = sh_pathx(z), dx = fabsf(x - pc), b = sh_gz(z) * P[3][3] + (P[9][2] > 0 ? sh_ledge(z) * P[9][2] : 0);
+	float rw = P[3][1], bh = P[3][2];
+	float sm = sh_ss(rw, rw + 1.3f, dx);
+	float g = b + bh * sm + .16f * bh * fmaxf(0.0f, dx - rw - 1.6f) + .22f * (sh_n2(x * .42f, z * .42f) - .5f) * sm;
+	float k = floorf(z / 90.0f);
+	int ki = (int)k;
+	float zc = (k + .3f + .4f * sh_hh(ki, 77)) * 90.0f;
+	float cr = (P[4][2] >= sh_hh(ki, 78) ? 1.0f : 0.0f) * (1.0f - sh_ss(.8f, 1.7f, fabsf(z - zc)));
+	g -= .45f * cr;
+	if (rw > .01f)
+		g -= .3f * (1.0f - sm);
+	float sea = P[9][0];
+	if (sea > 0) {
+		float sx = 2.6f + 1.2f * sh_n1(z * .031f), ds = x - pc;
+		g += sea * (1.3f * sh_ss(1.0f, 4.5f, -ds) * (.4f + .6f * sh_n2(x * .35f, z * .22f)) - 1.5f * sh_ss(sx - 1.0f, sx + 2.5f, ds));
+	}
+	if (P[9][1] > 0) {
+		float kf = floorf(z / 110.0f), fs = sh_hh((int)kf, 55) < .5f ? -1.0f : 1.0f, zf = (kf + .5f) * 110.0f;
+		float zm = 1.0f - sh_ss(5.0f, 13.0f, fabsf(z - zf));
+		g += P[9][1] * zm * 3.4f * sh_ss(rw + .5f, rw + 1.2f, dx) * ((x - pc) * fs >= 0 ? 1.0f : 0.0f);
+	}
+	float wl = (rw > .01f || cr > .01f || sea > 0) ? b - .08f : -1e4f;
+	if (water)
+		*water = g < wl - .01f; /* a hair of slack: a tree the shader keeps is never dropped here */
+	return fmaxf(g, wl);
+}
+
+/* the largest of a table over heights lo .. hi (linear between entries; 0 outside the table) */
+static double tab_max(const float *t, double lo, double hi)
+{
+	double top = PAD_H0 + (PAD_NH - 1) * PAD_DH;
+	if (hi < lo || hi < PAD_H0 || lo > top)
+		return 0;
+	lo = lo < PAD_H0 ? PAD_H0 : lo;
+	hi = hi > top ? top : hi;
+	double fl = (lo - PAD_H0) / PAD_DH, fh = (hi - PAD_H0) / PAD_DH, m = 0;
+	for (int i = (int)floor(fl) + 1; i <= (int)floor(fh) && i < PAD_NH; i++)
+		m = t[i] > m ? t[i] : m;
+	for (int e = 0; e < 2; e++) { /* the two ends, interpolated */
+		double f = e ? fh : fl;
+		int i = (int)floor(f);
+		i = i < 0 ? 0 : (i > PAD_NH - 2 ? PAD_NH - 2 : i);
+		double u = f - i, v = t[i] + (t[i + 1] - t[i]) * (u < 0 ? 0 : (u > 1 ? 1 : u));
+		m = v > m ? v : m;
+	}
+	return m;
+}
+
+/* the corridor's per-slice bounds: the camera's offset from the path centre must stay in [lo, hi] at each height bin */
+typedef struct {
+	double lo[OG_PAD_COR_NB], hi[OG_PAD_COR_NB];
+} pad_bounds;
+
+/* a shape at lateral position cx (pc = the path centre) reaching r sideways at bin i: the side of the path it
+ * stands on cannot be crossed within r + the margin */
+static void bound_add(pad_bounds *b, int i, double cx, double pc, double r)
+{
+	if (!(r > 0))
+		return;
+	double m = OG_PAD_COR_MARGIN;
+	if (cx < pc) {
+		double v = cx + r + m - pc;
+		b->lo[i] = v > b->lo[i] ? v : b->lo[i];
+	} else {
+		double v = cx - r - m - pc;
+		b->hi[i] = v < b->hi[i] ? v : b->hi[i];
+	}
+}
+
+/* a tree of species sp and size sc whose ground is gy: its reach at bin heights y - my .. y + my (camera y absolute) */
+static double tree_reach(int sp, int brackets, float sc, double ly)
+{
+	const float *t = sp == 0 ? (brackets ? PAD_TREE_R[6] : PAD_TREE_R[0]) : PAD_TREE_R[sp];
+	double s = sp == 4 ? (sc < 1.0f ? sc : 1.0f) : sc, my = OG_PAD_COR_MARGIN_Y;
+	double lo = ly - my, hi = ly + my;
+	lo = lo < -.1 ? -.1 : lo; /* trees(): nothing under ly -.1 or over 8 */
+	hi = hi > 8.0 ? 8.0 : hi;
+	if (hi < lo)
+		return 0;
+	/* a small tree's ground-level ly -.1 is under the table's first height (-.1 at size 1): the first entry holds
+	 * there (the outlines are at their widest or steady at the ground) */
+	double r = s * tab_max(t, fmax(lo / s, PAD_H0), fmax(hi / s, PAD_H0));
+	return r < 2.25 ? r : 2.25; /* trees(): nothing past |lx| 2.25 */
+}
+float og_pad_reach(int kind, int brackets, float size, float ly)
+{
+	if (kind == 6) /* sunflowers: the table is absolute (from the row's x) */
+		return (float)tab_max(PAD_SUN_R, ly, ly);
+	if (kind < 0 || kind > 5 || ly < -.1f || ly > 8.0f)
+		return 0;
+	const float *t = kind == 0 ? (brackets ? PAD_TREE_R[6] : PAD_TREE_R[0]) : PAD_TREE_R[kind];
+	double sz = kind == 4 ? (size < 1.0f ? size : 1.0f) : size, h = fmax(ly / sz, PAD_H0), r = sz * tab_max(t, h, h);
+	return (float)(r < 2.25 ? r : 2.25);
+}
+
+static double red_w(double W, double ly) { return W * (1 + .55 * exp(-ly * .9)) * (1 - (ly < 40 ? ly : 40) * .006); }
+static double red_reach(double W, double ly)
+{
+	double my = OG_PAD_COR_MARGIN_Y, lo = ly - my, hi = ly + my;
+	if (hi < -.1)
+		return 0;
+	lo = lo < -.1 ? -.1 : lo;
+	double r = red_w(W, lo); /* w only narrows with height */
+	if (hi > 6.0) {          /* the branch crowns: crown(.55, sc .8) beside the trunk at w + .55 */
+		double b = red_w(W, lo > 6.0 ? lo : 6.0) + 1.42;
+		r = b > r ? b : r;
+	}
+	return r;
+}
+
+/* one slice (zi) of one param set (P, its band weight wb and the two seeds): every shape it can draw near the path
+ * narrows the bounds at the bin heights (over this slice's base) */
+static void slice_bounds(const float P[OG_NPARAM][4], float wb, const float seed[2], int zi, pad_bounds *b)
+{
+	const float EPS = 0.002f; /* float slack against the GPU's arithmetic: keep, never drop, a borderline shape */
+	float zw = (float)zi * 0.3f, pc = sh_pathx(zw);
+	double base = sh_gz(zw) * P[3][3] + (P[9][2] > 0 ? sh_ledge(zw) * P[9][2] : 0);
+	double xr = OG_PAD_STEER_X + OG_PAD_COR_MARGIN + 2.3; /* the farthest a shape can matter, sideways */
+	if (zi % 4 == 0) {
+		float cz = zw + sh_mix(seed[0], seed[1], wb) * .37f;
+		float cmx = sh_mix(.08f, 1.45f, sh_ss(.22f, .78f, sh_n1(cz * .022f + 3.1f)));
+		float t0 = P[0][0], t1 = P[0][1], t2 = P[0][2], t3 = P[0][3], t7x = P[7][0], t7y = P[7][1];
+		float tot = t0 + t1 + t2 + t3 + t7x + t7y;
+		if (tot >= .001f) {
+			float ph = fmaxf(fmaxf(P[4][0], P[3][1] + .35f), 1.0f) + .7f * sh_n1(zw * .09f + 3.0f);
+			int brackets = P[8][3] > .2f;
+			for (int ci = (int)floorf((float)(pc - xr) / 2.0f); ci <= (int)floorf((float)(pc + xr) / 2.0f); ci++) {
+				uint32_t s = sh_hs2(ci, zi * 7 + 13);
+				s = sh_hu(s ^ (uint32_t)(sh_rk(s, 15) < wb ? seed[1] : seed[0]));
+				float cx = ((float)ci + .15f + .7f * sh_rk(s, 0)) * 2.0f;
+				if (fabsf(cx - pc) < ph - EPS || sh_rk(s, 1) > fminf(tot * cmx, .97f) + EPS)
+					continue;
+				float r = sh_rk(s, 2) * tot, a2 = t0 + t1 + t2, a3 = a2 + t3;
+				const float edge[5] = {t0, t0 + t1, a2, a3, a3 + t7x};
+				int sp = r < t0 ? 0 : r < t0 + t1 ? 1 : r < a2 ? 2 : r < a3 ? 3 : r < a3 + t7x ? 4 : 5;
+				int sp2 = sp; /* a draw on a species boundary: both species count */
+				for (int k = 0; k < 5; k++)
+					if (fabsf(r - edge[k]) < EPS * tot)
+						sp2 = r < edge[k] ? k + 1 : k;
+				sp2 = sp2 > 5 ? 5 : sp2;
+				int water = 0;
+				float gy = sh_terr(P, cx, zw, &water);
+				if (water && sp != 3 && sp2 != 3)
+					continue;
+				float sc = .75f + .55f * sh_rk(s, 3);
+				for (int i = 0; i < OG_PAD_COR_NB; i++) {
+					double ly = base + OG_PAD_COR_H0 + i * OG_PAD_COR_DH - gy;
+					double rr = tree_reach(sp, brackets, sc, ly), r2 = tree_reach(sp2, brackets, sc, ly);
+					bound_add(b, i, cx, pc, rr > r2 ? rr : r2);
+				}
+			}
+		}
+		float dn = P[7][2];
+		if (dn >= .01f)
+			for (int ci = (int)floorf((float)(pc - xr - 3.0) / 5.5f); ci <= (int)floorf((float)(pc + xr + 3.0) / 5.5f); ci++) {
+				uint32_t s = sh_hs2(ci, zi * 13 + 29);
+				s = sh_hu(s ^ (uint32_t)(sh_rk(s, 15) < wb ? seed[1] : seed[0]));
+				if (sh_rk(s, 1) > dn * fminf(cmx + .35f, 1.0f) + EPS)
+					continue;
+				float W = .7f + 1.1f * sh_rk(s, 3);
+				float cx = ((float)ci + .5f + (sh_rk(s, 0) - .5f) * .5f) * 5.5f;
+				if (fabsf(cx - pc) < W * 1.5f + 1.0f - EPS)
+					continue;
+				float gy = sh_terr(P, cx, zw, NULL);
+				for (int i = 0; i < OG_PAD_COR_NB; i++)
+					bound_add(b, i, cx, pc, red_reach(W, base + OG_PAD_COR_H0 + i * OG_PAD_COR_DH - gy));
+			}
+	}
+	float sdn = P[7][3];
+	if (zi % 2 == 0 && sdn >= .01f) {
+		float pw = .5f + 1.4f * sh_ss(.3f, .7f, sh_n1(zw * .04f + 2.0f));
+		for (int c = (int)floorf((float)-xr / .62f) - 1; c <= (int)floorf((float)xr / .62f) + 1; c++) {
+			float rx = ((float)c + .5f) * .62f;
+			if (fabsf(rx) < pw - EPS)
+				continue;
+			uint32_t s = sh_hs2(c, zi * 17 + 3);
+			if (sh_rk(s, 0) > sdn * .92f + EPS)
+				continue;
+			float fx = rx + (sh_rk(s, 1) - .5f) * .18f, H = 1.45f + 1.1f * sh_rk(s, 2);
+			float gy = sh_terr(P, pc + fx, zw, NULL);
+			for (int i = 0; i < OG_PAD_COR_NB; i++) {
+				double ly = base + OG_PAD_COR_H0 + i * OG_PAD_COR_DH - gy, my = OG_PAD_COR_MARGIN_Y;
+				double hi = ly + my < H + .4 ? ly + my : H + .4; /* sunflowers(): nothing over H + .4 */
+				bound_add(b, i, pc + rx, pc, tab_max(PAD_SUN_R, ly - my, hi));
+			}
+		}
+	}
+}
+
+float og_pad_corridor_ahead(float rate)
+{
+	float a = OG_PAD_COR_AHEAD_MIN + OG_PAD_COR_AHEAD_S * (rate > 0 ? rate : 0);
+	return a < OG_PAD_COR_AHEAD_MAX ? a : OG_PAD_COR_AHEAD_MAX;
+}
+
+float og_path_base(const og_wstate *s, double z, const float pa[][4], const float pb[][4])
+{
+	double P[OG_NPARAM][4];
+	p_at(s, z, pa, pb, P);
+	return (float)(gz(z) * P[3][3] + (P[9][2] > 0 ? ledge(z) * P[9][2] : 0));
+}
+
+void og_pad_corridor(const og_wstate *s, const float pa[][4], const float pb[][4], float left[OG_PAD_COR_NB],
+		     float right[OG_PAD_COR_NB])
+{
+	pad_bounds acc;
+	for (int i = 0; i < OG_PAD_COR_NB; i++) {
+		acc.lo[i] = -9;
+		acc.hi[i] = 9;
+	}
+	const float seed[2] = {(float)(1 + clampi(s->place, 0, OG_NPLACES - 1) * 7919),
+			       (float)(1 + clampi(s->placeB, 0, OG_NPLACES - 1) * 7919)}; /* og_frame's SEED */
+	/* each pixel shows the band (its ease reached it: Wb = the band weight) or the place behind it (Wb = 0); while
+	 * the band eases in, a slice can show either */
+	int band = band_exists(s), both = band && og_band_ease(s) < 1.0f;
+	int z0 = (int)floor(s->camZ / 0.3), z1 = (int)ceil((s->camZ + og_pad_corridor_ahead(s->rate)) / 0.3);
+	for (int zi = z0; zi <= z1; zi++) {
+		if (zi % 2)
+			continue;
+		float zw = (float)zi * 0.3f;
+		for (int e = 0; e < 1 + both; e++) {
+			float wb = (band && !e) ? sh_ss((float)s->band0, (float)s->band1, zw) : 0.0f, P[OG_NPARAM][4];
+			for (int i = 0; i < OG_NPARAM; i++)
+				for (int j = 0; j < 4; j++)
+					P[i][j] = sh_mix(pa[i][j], pb[i][j], wb);
+			/* heights over the slice's own base: the camera follows the terrain, so when it reaches the slice its
+			 * height over that base is what the bins are read with (its height over the base at camZ) */
+			slice_bounds(P, wb, seed, zi, &acc);
+		}
+	}
+	/* a reach that changes with height eases with it (at most 1 u sideways per 1 u of height): the narrower value
+	 * spreads to its neighbours, never the wider */
+	double l[OG_PAD_COR_NB], r[OG_PAD_COR_NB];
+	for (int i = 0; i < OG_PAD_COR_NB; i++) {
+		l[i] = -acc.lo[i];
+		r[i] = acc.hi[i];
+	}
+	for (int i = 1; i < OG_PAD_COR_NB; i++) {
+		l[i] = fmin(l[i], l[i - 1] + OG_PAD_COR_DH);
+		r[i] = fmin(r[i], r[i - 1] + OG_PAD_COR_DH);
+	}
+	for (int i = OG_PAD_COR_NB - 2; i >= 0; i--) {
+		l[i] = fmin(l[i], l[i + 1] + OG_PAD_COR_DH);
+		r[i] = fmin(r[i], r[i + 1] + OG_PAD_COR_DH);
+	}
+	/* only 0 .. OG_PAD_STEER_X is ever used (and how far under 0 the path centre is blocked): clamping keeps the
+	 * time ease's steps the size of what the camera does */
+	for (int i = 0; i < OG_PAD_COR_NB; i++) {
+		left[i] = (float)fmax(-OG_PAD_STEER_X, fmin(OG_PAD_STEER_X, l[i]));
+		right[i] = (float)fmax(-OG_PAD_STEER_X, fmin(OG_PAD_STEER_X, r[i]));
+	}
+}
+
+float og_pad_corridor_at(const float cor[OG_PAD_COR_NB], float h)
+{
+	float f = (h - OG_PAD_COR_H0) / OG_PAD_COR_DH;
+	if (!(f > 0))
+		return cor[0];
+	if (f >= OG_PAD_COR_NB - 1)
+		return cor[OG_PAD_COR_NB - 1];
+	int i = (int)f;
+	return cor[i] + (cor[i + 1] - cor[i]) * (f - i);
+}
+
+/* how far the camera may move up (dir 1) or down (-1) from height h0 at the path centre before it is less clear
+ * than cref there (C = min of the two sides): the least of |h - h0| + K max(0, C(h) - cref) over h that way. It is
+ * continuous in C: a dip toward cref pulls the limit in gradually, a dip under it stops the camera short of it. */
+static double cor_reach(const float *l, const float *r, double h0, double cref, int dir, double far)
+{
+	const double K = 1.5;
+	double best = far;
+	for (int i = 0; i < OG_PAD_COR_NB - 1; i++) {
+		double ha = OG_PAD_COR_H0 + i * OG_PAD_COR_DH, hb = ha + OG_PAD_COR_DH;
+		double a = dir > 0 ? fmax(ha, h0) : ha, b = dir > 0 ? hb : fmin(hb, h0);
+		if (b <= a || (dir > 0 ? a - h0 : h0 - b) > far)
+			continue;
+		/* C is piecewise linear (the least of two linear pieces) on [a, b]: try the ends, where the two sides cross
+		 * and where C crosses cref */
+		double pts[6] = {a, b};
+		int n = 2;
+		double la = og_pad_corridor_at(l, (float)a), lb = og_pad_corridor_at(l, (float)b);
+		double ra = og_pad_corridor_at(r, (float)a), rb = og_pad_corridor_at(r, (float)b);
+		if ((la - ra) * (lb - rb) < 0)
+			pts[n++] = a + (b - a) * (la - ra) / ((la - ra) - (lb - rb));
+		for (int k = 0; k < 2; k++) {
+			double ca = (k ? ra : la) - cref, cb = (k ? rb : lb) - cref;
+			if (ca * cb < 0)
+				pts[n++] = a + (b - a) * ca / (ca - cb);
+		}
+		for (int k = 0; k < n; k++) {
+			double h = pts[k], d = dir > 0 ? h - h0 : h0 - h;
+			double c = fmin(og_pad_corridor_at(l, (float)h), og_pad_corridor_at(r, (float)h));
+			double f = (d > 0 ? d : 0) + K * fmax(0, c - cref);
+			best = f < best ? f : best;
+		}
+	}
+	return best > 0 ? best : 0;
 }
 
 /* ---- time of day, grading, palette ---------------------------------------------------------------- */
@@ -1204,6 +1677,38 @@ void og_world_drive(og_wstate *s, float dt, float push, float flash, float shimm
 	s->sway += (sw - s->sway) * (1.0f - expf(-dt / OG_SWAY_TAU));
 	if (!isfinite(s->sway))
 		s->sway = 1.0f;
+	/* the clear corridor, eased per height while steer is off rest (og_camera reads it), with two poles (no
+	 * step in the camera's speed either): it narrows within the time the look-ahead gives (og_pad_corridor_ahead
+	 * at this rate, over 6 taus: ~98 % there) and opens with OG_PAD_COR_WIDEN. Steer at rest: nothing to do, and the
+	 * next touch starts from the corridor as it is (the stick starts at 0, so nothing steps). */
+	if (s->pad.steer_x != 0.0f || s->pad.steer_y != 0.0f) {
+		float pa[OG_NPARAM][4], pb[OG_NPARAM][4], tl[OG_PAD_COR_NB], tr[OG_PAD_COR_NB];
+		og_world_params(s, pa, pb);
+		og_pad_corridor(s, pa, pb, tl, tr);
+		if (!s->pad_cor_on) {
+			for (int i = 0; i < OG_PAD_COR_NB; i++) {
+				s->pad_cor_l1[i] = s->pad_cor_l[i] = tl[i];
+				s->pad_cor_r1[i] = s->pad_cor_r[i] = tr[i];
+			}
+			s->pad_cor_on = 1;
+		} else {
+			float rate = s->rate > 0.1f ? s->rate : 0.1f, tn = og_pad_corridor_ahead(rate) / rate / 6.0f;
+			tn = tn < 0.04f ? 0.04f : (tn > 0.35f ? 0.35f : tn);
+			float an = 1.0f - expf(-dt / tn), aw = 1.0f - expf(-dt / OG_PAD_COR_WIDEN);
+#define OG_EASE2(a1, a2, t)                                         \
+	do {                                                        \
+		a1 += ((t) - a1) * ((t) < a1 ? an : aw);            \
+		a2 += (a1 - a2) * (a1 < a2 ? an : aw);              \
+	} while (0)
+			for (int i = 0; i < OG_PAD_COR_NB; i++) {
+				OG_EASE2(s->pad_cor_l1[i], s->pad_cor_l[i], tl[i]);
+				OG_EASE2(s->pad_cor_r1[i], s->pad_cor_r[i], tr[i]);
+			}
+#undef OG_EASE2
+		}
+	} else {
+		s->pad_cor_on = 0;
+	}
 }
 
 static double xf_key(int i) { return fmod((i + 1) * 0.6180339887498949, 1.0); }

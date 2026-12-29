@@ -116,7 +116,7 @@ moves to another Overgrowth source, the source it was playing lets go and every 
 
 | Control | What it does |
 | --- | --- |
-| Left stick | **Steer**: the camera drifts sideways (about 2.5 units) and up or down (from just over the grass up to about 3 units over the canopy), and eases home when you let go |
+| Left stick | **Steer**: the camera drifts sideways (up to about 2.5 units) and up or down (from just over the grass up to about 3 units), and eases home when you let go. It never flies into a tree trunk, a crown or a sunflower: where the trees stand close to the path it drifts less, and it glides in before a tree gets to it |
 | Right stick ↔ | **Look**: the camera turns its head left or right, and springs back |
 | Right stick ↕ | **Speed bend**: up flies faster (up to 2.5×), down slows nearly to a drift (0.25×), and it springs back |
 | R2 (hold) | **Surge**: a forward burst that swells in and fades out like the music's push |

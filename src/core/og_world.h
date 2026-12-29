@@ -36,8 +36,27 @@
 #define OG_SWAY_GAIN 1.2f     /* shimmer x music -> sway amplitude boost */
 #define OG_SWAY_TAU 0.3f      /* sway boost easing, seconds */
 /* the game controller's flight hooks (og_wstate.pad: og_pad's eased output; all zero / speed_mul 1 = none) */
-#define OG_PAD_STEER_X 2.5f   /* steer: camera x offset at full stick, units */
+#define OG_PAD_STEER_X 2.5f   /* steer: camera x offset at full stick, units (at most: the clear corridor below) */
 #define OG_PAD_STEER_UP 3.0f  /* steer: camera y offset at full stick up, units (full down: the ground clearance) */
+/* The clear corridor: steer keeps the camera out of every trunk, crown and sunflower the shader draws. trees(),
+ * redwoods() and sunflowers() stand on flat cards, one set per slice; flying through one fills the frame and pops.
+ * og_world.c finds the shapes on the slices just ahead exactly as the shader places them (its hashes, seeds,
+ * clearings, density and species draws, sizes and ground), bounds each one's outline by height (tables measured
+ * from tests/og_shapes.h), and keeps how far the camera may go left and right of the path centre at each height
+ * over the path's base, OG_PAD_COR_MARGIN short of every shape. Full stick reaches the corridor's edge on that
+ * side (x = steer_x x min(OG_PAD_STEER_X, corridor)); up / down stop before any height where the path centre is
+ * less clear than at rest. The corridor is the tightest over the slices og_pad_corridor_ahead(rate) ahead, eased
+ * per height with two poles (og_world_drive): a narrowing is reached before the shape gets to the camera, never
+ * snapped. KEEP IN SYNC with data/effects/pixel.effect (see og_world.c's corridor section). */
+#define OG_PAD_COR_MARGIN 0.3f  /* sideways: the camera stays this far from any shape's reach .. */
+#define OG_PAD_COR_MARGIN_Y 0.3f /* .. and this far in height from where a wider reach starts */
+#define OG_PAD_COR_AHEAD_MIN 2.5f /* the corridor looks at the slices this many units ahead .. */
+#define OG_PAD_COR_AHEAD_S 1.0f   /* .. plus this many seconds of flight at the current rate .. */
+#define OG_PAD_COR_AHEAD_MAX 12.0f /* .. up to this many units (og_pad_corridor_ahead) */
+#define OG_PAD_COR_NB 41        /* clearance bins: height over the path's base from OG_PAD_COR_H0 by OG_PAD_COR_DH */
+#define OG_PAD_COR_H0 (-2.0f)
+#define OG_PAD_COR_DH 0.25f
+#define OG_PAD_COR_WIDEN 0.3f   /* a corridor that opens eases out with this tau per pole (two poles), seconds */
 #define OG_PAD_CLEAR 0.35f    /* the camera stays this far above the highest ground it can be over (og_pad_floor) */
 #define OG_PAD_LOOK 0.35f     /* look: yaw offset at full stick, radians */
 #define OG_PAD_FOG0 0.3f      /* mist: the thick bank's fog start .. */
@@ -90,6 +109,11 @@ typedef struct og_wstate {
 				 * offsets the camera (steer, look), og_frame the fog (mist) and shafts (bloom),
 				 * og_world_drive the rate (speed_mul, surge) and the lift (flash) */
 	float surge_e;          /* pad surge this frame (og_pad's eased output, clamped 0..1) */
+	int pad_cor_on;         /* 1: pad_cor_l / _r hold the eased corridor (og_world_drive, while steer is off rest) */
+	float pad_cor_l[OG_PAD_COR_NB], pad_cor_r[OG_PAD_COR_NB]; /* the clear corridor: how far the camera may go left /
+								   * right of the path centre, by height over the path's
+								   * base (see OG_PAD_COR_*) */
+	float pad_cor_l1[OG_PAD_COR_NB], pad_cor_r1[OG_PAD_COR_NB]; /* their first easing pole */
 } og_wstate;
 
 typedef struct og_cam {
@@ -107,6 +131,22 @@ float og_path_x(double z);
 float og_gz(double z);
 float og_center_y(const og_wstate *s, double z, const float pa[][4], const float pb[][4]);
 og_cam og_camera(const og_wstate *s, const float pa[][4], const float pb[][4]);
+/* the clear corridor right now, unsmoothed in time: per height bin, how far the camera may go left / right of the
+ * path centre past every shape on the slices og_pad_corridor_ahead(rate) ahead of camZ (negative: the path centre itself is
+ * blocked at that height); og_world_drive eases it into s->pad_cor_l / _r, og_camera reads those (or this when
+ * pad_cor_on is 0) */
+void og_pad_corridor(const og_wstate *s, const float pa[][4], const float pb[][4], float left[OG_PAD_COR_NB],
+		     float right[OG_PAD_COR_NB]);
+/* the outline table a corridor shape is bounded by: how far a tree of species kind (0 oak, 1 birch, 2 pine,
+ * 3 cypress, 4 live oak, 5 cedar; brackets: oak's fungus brackets are on) and size (trees()' sc) reaches sideways
+ * from its trunk line at height ly over its ground; kind 6: a sunflower's reach from its row's x */
+float og_pad_reach(int kind, int brackets, float size, float ly);
+/* how far ahead (units) the corridor looks at a flight rate (u/s) */
+float og_pad_corridor_ahead(float rate);
+/* C at height h over the path's base (linear between bins, clamped at the ends) */
+float og_pad_corridor_at(const float cor[OG_PAD_COR_NB], float h);
+/* the path's base height at z (Gz x Pm3.w plus the ledges: terr()'s b): the corridor's heights are over it */
+float og_path_base(const og_wstate *s, double z, const float pa[][4], const float pb[][4]);
 /* the lowest camera y the pad may steer to at lateral x, world z: an upper bound of the shader's terr() over
  * z .. z + 1.5 (the near slices) plus OG_PAD_CLEAR */
 float og_pad_floor(const og_wstate *s, float x, double z, const float pa[][4], const float pb[][4]);
@@ -218,7 +258,9 @@ int og_world_target(const og_wstate *s);
  * The pad (s->pad): surge_e = the pad's surge (og_pad eased it; no second pole) and the push term is max(music x
  * push_eased x music_gate, surge_e) (surge is not music: neither Music nor Hold gates it); the target is multiplied
  * by speed_mul and clamped to [OG_PAD_RATE_MIN x BASE x speed_e, OG_PAD_RATE_MAX x BASE], under the same rate cap;
- * the lift follows max(flash x music, pad flash). With the pad at rest the drive is bit-identical to a run without
+ * the lift follows max(flash x music, pad flash). While steer is off rest it also eases the clear corridor
+ * (pad_cor: a narrowing with tau = the look-ahead's time / 7, within 0.05 .. 0.4 s, an opening with
+ * OG_PAD_COR_WIDEN). With the pad at rest the drive is bit-identical to a run without
  * a pad (unit-tested with memcmp). That is a statement about two runs of this code: the rate expression was
  * reassociated when the pad came in (the push term is now 1.5 x max(music x push_eased x gate, surge_e)), so with
  * music playing its last bits can differ from the code before the pad (v0.2.1), well under the parity bound. */

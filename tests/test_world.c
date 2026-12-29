@@ -3,6 +3,7 @@
  * uniforms — plus ids, the deferred band state machine, Journey (C RNG) and the Drift palette continuity. */
 #include "check.h"
 #include "core/og_world.h"
+#include "og_shapes.h"
 #include <math.h>
 #include <string.h>
 
@@ -1066,8 +1067,11 @@ static void audio_mapping(void)
  * surge bend the rate inside its clamp and cap; the pad flash lifts the light without music */
 static void pad_hooks(void)
 {
-	static const int PL[4] = {0, 3, 9, 17};
-	for (int pi = 0; pi < 4; pi++)
+	/* old growth, cypress, snow, mushroom (shapes near the path: the clear corridor shapes the steer), desert (none:
+	 * full reach) */
+	static const int PL[5] = {0, 3, 9, 17, 12};
+	int lowered = 0, lower_tries = 0;
+	for (int pi = 0; pi < 5; pi++)
 		for (int zi = 0; zi < 40; zi++) {
 			og_wstate s;
 			og_world_init(&s, 1);
@@ -1082,22 +1086,45 @@ static void pad_hooks(void)
 			s.pad = (og_pad_out){0, 0, 0, 1, 0, 0, 0, 0};
 			og_cam r = og_camera(&s, pa, pb);
 			CHECK(r.x == c0.x && r.y == c0.y && r.z == c0.z && r.yaw == c0.yaw && r.slope == c0.slope && r.hz == c0.hz, "place %d z %g: the pad at rest moved the camera", PL[pi], s.camZ);
+			float cl_[OG_PAD_COR_NB], cr_[OG_PAD_COR_NB];
+			og_pad_corridor(&s, pa, pb, cl_, cr_);
+			float base = og_path_base(&s, s.camZ, pa, pb);
+			int open = PL[pi] == 12;
 			s.pad.steer_x = 1;
 			og_cam cx = og_camera(&s, pa, pb);
-			CHECK(near(cx.x, c0.x + OG_PAD_STEER_X, 1e-4), "steer x: cam.x %g (want %g)", cx.x, c0.x + OG_PAD_STEER_X);
+			float hx = cx.y - base, cside = og_pad_corridor_at(cr_, hx);
+			double want = fmin(OG_PAD_STEER_X, fmax(0, cside));
+			CHECK(cx.x >= c0.x - 1e-4f && cx.x <= c0.x + want + 1e-4, "steer x: cam.x %g (want %g .. %g: corridor %g)", cx.x, c0.x,
+			      c0.x + want, cside);
+			if (open)
+				CHECK(near(cx.x, c0.x + OG_PAD_STEER_X, 1e-4), "steer x, nothing in the way: cam.x %g (want %g)", cx.x,
+				      c0.x + OG_PAD_STEER_X);
 			float fl = og_pad_floor(&s, cx.x, s.camZ, pa, pb);
 			CHECK(cx.y >= fl - 1e-4f, "steer x: cam.y %g under the floor %g", cx.y, fl);
 			s.pad.steer_x = 0;
 			s.pad.steer_y = 1;
 			og_cam cu = og_camera(&s, pa, pb);
-			CHECK(cu.y >= c0.y + OG_PAD_STEER_UP - 1e-3f, "steer up: cam.y %g (want >= %g)", cu.y, c0.y + OG_PAD_STEER_UP);
+			CHECK(cu.y >= c0.y - 1e-4f && cu.y <= c0.y + OG_PAD_STEER_UP + 1e-3f && cu.x == c0.x, "steer up: cam.y %g (rest %g)",
+			      cu.y, c0.y);
+			if (open)
+				CHECK(cu.y >= c0.y + OG_PAD_STEER_UP - 1e-3f, "steer up, nothing in the way: cam.y %g (want >= %g)", cu.y,
+				      c0.y + OG_PAD_STEER_UP);
+			/* up stops before a height where the path centre is less clear than at rest */
+			float c_rest = fminf(og_pad_corridor_at(cl_, c0.y - base), og_pad_corridor_at(cr_, c0.y - base));
+			for (float h = c0.y - base; h <= cu.y - base; h += 0.05f)
+				CHECK(fminf(og_pad_corridor_at(cl_, h), og_pad_corridor_at(cr_, h)) >= fminf(c_rest, 0) - 1e-3f,
+				      "steer up passed a blocked height %g (rest %g, top %g)", h, c0.y - base, cu.y - base);
 			s.pad.steer_y = -1;
 			s.pad.steer_x = -1;
 			og_cam cd = og_camera(&s, pa, pb);
 			fl = og_pad_floor(&s, cd.x, s.camZ, pa, pb);
 			CHECK(near(cd.y, fl, 1e-4) || cd.y > fl, "steer down-left: cam.y %g, floor %g", cd.y, fl);
-			CHECK(cd.y < c0.y || near(c0.y, fl, 1e-3) || c0.y < fl, "steer down did not lower the camera (%g -> %g)",
-			      c0.y, cd.y);
+			CHECK(cd.y <= c0.y + 1e-4f || near(c0.y, fl, 1e-3) || c0.y < fl, "steer down raised the camera (%g -> %g)", c0.y,
+			      cd.y);
+			if (c0.y > fl + 0.05f) {
+				lower_tries++;
+				lowered += cd.y < c0.y - 0.01f;
+			}
 			s.pad.steer_x = s.pad.steer_y = 0;
 			s.pad.look = -1;
 			og_cam cl = og_camera(&s, pa, pb);
@@ -1111,6 +1138,8 @@ static void pad_hooks(void)
 			      "mist: fog %g %g (bank %g %g)", u1.fog[0], u1.fog[1], OG_PAD_FOG0, OG_PAD_FOG1);
 			CHECK(near(u1.ray, u0.ray + 1, 1e-5), "bloom: ray %g (want %g)", u1.ray, u0.ray + 1);
 		}
+	CHECK(lowered * 2 > lower_tries, "steer down lowered the camera at only %d of %d spots", lowered, lower_tries);
+	printf("pad_hooks: steer down lowered the camera at %d of %d spots over the floor\n", lowered, lower_tries);
 	/* the drive: at rest, the same as no pad (bit for bit) */
 	const float dt = 1.0f / 60;
 	og_wstate a, b;
@@ -1165,6 +1194,248 @@ static void pad_hooks(void)
 	og_world_drive(&a, dt, 0, 0, 0, 0, 0);
 	og_world_drive(&a, dt, 0, 0, 0, 0, 0);
 	CHECK(a.lift > 0.3f, "pad flash: lift %g", a.lift);
+}
+
+/* the clear corridor, flown: in every place, the controller held at each steer extreme (left, right, up-left,
+ * up-right, down-left, down-right; and left / right at the fastest rate, speed bend up + surge) for 40 s of flight
+ * through og_pad and og_world_drive, as the plugin does. Every frame the camera, and four points 0.15 u around it,
+ * must be outside every shape the shader draws on the slices just ahead (tests/og_shapes.h, the mirror of trees(),
+ * redwoods() and sunflowers()), and the steer must move the camera by no more than a glide per frame. Also: the
+ * corridor opens where nothing grows (full steer reaches 2.5 / 3 there) and steer still steers in the forests. */
+typedef struct {
+	int hits, frames;
+	double max_dx, max_dy, mean_lat, mean_up;
+	int hit_what, hit_frame;
+} cor_run;
+static cor_run fly_extreme(int place, float sx, float sy, int fast, double z0, double secs)
+{
+	cor_run r = {0, 0, 0, 0, 0, 0, -1, -1};
+	const float dt = 1.0f / 60;
+	og_wstate s;
+	og_world_init(&s, 1);
+	s.place = s.placeB = place;
+	s.camZ = z0;
+	og_pad p;
+	og_pad_init(&p);
+	og_pad_in in = {sx, sy, 0, fast ? 1.0f : 0.0f, fast ? 1.0f : 0.0f, 0};
+	og_pad_set(&p, &in);
+	shp_ctx G;
+	memset(&G, 0, sizeof(G));
+	float pa[OG_NPARAM][4], pb[OG_NPARAM][4];
+	og_world_params(&s, pa, pb);
+	memcpy(G.P, pa, sizeof(G.P));
+	G.seedx = (float)(1 + place * 7919);
+	G.px = 0.002f;
+	og_frame_uniforms u;
+	og_cam fc;
+	og_frame(&s, 480, 270, &u, &fc);
+	memcpy(G.sea, u.sea, sizeof(G.sea));
+	float px = 0, py = 0;
+	int n = (int)(secs * 60);
+	for (int f = 0; f < n; f++) {
+		og_pad_out o;
+		og_pad_step(&p, dt, &o);
+		s.pad = o;
+		og_world_drive(&s, dt, 0, 0, 0, 0, 0);
+		og_cam c0, c;
+		{
+			og_wstate rest = s;
+			rest.pad = (og_pad_out){0, 0, 0, 1, 0, 0, 0, 0};
+			c0 = og_camera(&rest, pa, pb);
+		}
+		c = og_camera(&s, pa, pb);
+		G.T = (float)s.T;
+		G.sway = s.sway;
+		float ox = c.x - c0.x, oy = c.y - c0.y;
+		if (f > 60) { /* the first second is the stick's own ease (og_pad, tested there and by the host's pad_jump) */
+			r.max_dx = fmax(r.max_dx, fabsf(ox - px));
+			r.max_dy = fmax(r.max_dy, fabsf(oy - py));
+		}
+		px = ox;
+		py = oy;
+		if (f < 60)
+			continue;
+		r.frames++;
+		r.mean_lat += fabsf(ox);
+		r.mean_up += oy;
+		static const float RX[5] = {0, .15f, -.15f, 0, 0}, RY[5] = {0, 0, 0, .15f, -.15f};
+		int z0i = (int)floor(c.z / 0.3) + 1, hit = 0, what = -1;
+		for (int zi = z0i; zi * 0.3 <= c.z + 0.7 && !hit; zi++)
+			for (int k = 0; k < 5 && !hit; k++)
+				/* the rest camera inside the same shape is the shader's own flight (a crown over the path):
+				 * only what the steer does counts */
+				hit = shp_solid(&G, c.x + RX[k], c.y + RY[k], zi, &what) && !shp_solid(&G, c0.x + RX[k], c0.y + RY[k], zi, NULL);
+		if (hit) {
+			if (r.hits == 0) {
+				r.hit_what = what;
+				r.hit_frame = f;
+			}
+			r.hits++;
+		}
+	}
+	if (r.frames) {
+		r.mean_lat /= r.frames;
+		r.mean_up /= r.frames;
+	}
+	return r;
+}
+
+/* the outline tables bound fresh shapes: trees of every species and size (seeds the tables were not measured on),
+ * in both seasons, and sunflowers; every point inside a shape is within the table's reach at its height */
+static void pad_reach_tables(void)
+{
+	shp_ctx G;
+	memset(&G, 0, sizeof(G));
+	G.px = 0.002f;
+	G.sway = 1;
+	int over = 0, checked = 0;
+	double worst = -9;
+	for (int sp = 0; sp < 7; sp++)
+		for (int season = 0; season < 2; season++) {
+			int kind = sp == 6 ? 0 : sp;
+			G.P[8][3] = sp == 6 ? 1.0f : 0.0f; /* oak with fungus brackets */
+			G.sea[2] = (float)season;
+			uint32_t rs = 0xabc123u + (uint32_t)(sp * 977 + season * 31);
+			for (int n = 0; n < 150; n++) {
+				rs = shp_hu(rs + 0x9e3779b9u);
+				uint32_t sd = rs;
+				float sc = .75f + .55f * shp_rk(sd, 3);
+				G.T = shp_rk(sd, 99) * 500.0f;
+				for (float ly = -0.1f; ly <= 8.0f; ly += 0.1f) {
+					float reach = og_pad_reach(kind, sp == 6, sc, ly);
+					for (float lx = reach + 0.01f; lx <= 2.25f; lx += 0.02f)
+						for (int sg = -1; sg <= 1; sg += 2) {
+							float x = sg * lx;
+							int in = shp_head(&G, kind, x, ly, sc, sd);
+							if (!in)
+								in = kind == 0 ? shp_oak(&G, x, ly, sc, sd)
+								     : kind == 1 ? shp_birch(&G, x, ly, sc, sd)
+								     : kind == 2 ? shp_pine(&G, x, ly, sc, sd)
+								     : kind == 3 ? shp_cypress(&G, x, ly, sc, sd)
+								     : kind == 4 ? shp_liveoak(&G, x, ly, sc, sd)
+										 : shp_cedar(&G, x, ly, sc, sd);
+							checked++;
+							if (in) {
+								over++;
+								worst = fmax(worst, lx - reach);
+							}
+						}
+				}
+			}
+		}
+	CHECK(over == 0, "trees: %d of %d points outside the tables' reach are inside a shape (worst %.3f u past it)", over,
+	      checked, worst);
+	printf("pad_reach_tables: %d tree points past the tables' reach checked, %d inside a shape\n", checked, over);
+}
+
+static void pad_corridor(void)
+{
+	static const float EX[8][3] = {{-1, 0, 0},           {1, 0, 0},          {-.7071f, .7071f, 0}, {.7071f, .7071f, 0},
+				       {-.7071f, -.7071f, 0}, {.7071f, -.7071f, 0}, {-1, 0, 1},            {1, 0, 1}};
+	static const char *EN[8] = {"left", "right", "up-left", "up-right", "down-left", "down-right", "fast left", "fast right"};
+	static const char *WHAT[8] = {"oak", "birch", "pine", "cypress", "live oak", "cedar", "redwood", "sunflower"};
+	const char *only = getenv("OG_COR_ONLY");
+	double secs = getenv("OG_COR_SECS") ? atof(getenv("OG_COR_SECS")) : 40.0;
+	int total = 0;
+	for (int pl = 0; pl < OG_NPLACES; pl++) {
+		if (only && strcmp(only, og_place_id(pl)))
+			continue;
+		printf("pad_corridor %-13s", og_place_id(pl));
+		double sum_lr = 0;
+		for (int e = 0; e < 8; e++) {
+			cor_run r = fly_extreme(pl, EX[e][0], EX[e][1], (int)EX[e][2], 300 + 997.0 * pl + 131.0 * e, secs);
+			total += r.hits;
+			printf(" %s %.2f%s", EN[e], e >= 2 && e < 6 ? r.mean_lat / .7071 : r.mean_lat, r.hits ? "!" : "");
+			CHECK(r.hits == 0, "%s %s: the camera entered a shape on %d of %d frames (first at frame %d: %s)",
+			      og_place_id(pl), EN[e], r.hits, r.frames, r.hit_frame,
+			      r.hit_what < 0 ? "?" : WHAT[r.hit_what]);
+			/* a glide, not a snap: at most 0.12 u sideways and 0.2 u up / down per frame at Speed 1; at the
+			 * fastest rate (~10 u/s) 0.5 / 0.65 (the falls' cliffs come at the camera that fast: the floor lifts it) */
+			double mx = EX[e][2] ? 0.5 : 0.12, my = EX[e][2] ? 0.65 : 0.2;
+			CHECK(r.max_dx <= mx && r.max_dy <= my, "%s %s: the camera moved %.3f u sideways / %.3f u up in one frame",
+			      og_place_id(pl), EN[e], r.max_dx, r.max_dy);
+			if (pl == 12 || pl == 13 || pl == 14) /* desert, dunes, alpine: no trees, sunflowers or redwoods */
+				CHECK(r.mean_lat > (e >= 2 && e < 6 ? 2.49 * .7071 : 2.49), "%s %s: full steer %.3f (want 2.5: nothing grows "
+				      "in the way)", og_place_id(pl), EN[e], r.mean_lat);
+			if (e < 2) {
+				sum_lr += r.mean_lat;
+				if (pl >= 5 && pl <= 8) /* prairie, meadow, poppy, bluebonnet: a rare tree or none */
+					CHECK(r.mean_lat > 1.9, "%s %s: open ground, but steer reaches only %.3f u on average",
+					      og_place_id(pl), EN[e], r.mean_lat);
+			}
+		}
+		printf("\n");
+		/* forests: the steer is smaller, but it steers (hill country's live oaks and cedars overhang the path
+		 * nearly everywhere, so there it is the least) */
+		CHECK(sum_lr / 2 > 0.25, "%s: left / right steer reaches only %.3f u on average", og_place_id(pl), sum_lr / 2);
+	}
+	printf("pad_corridor: %d frames inside a shape\n", total);
+	/* into a forest with the stick held: desert (nothing grows: full reach) grows into old growth, mushroom and the
+	 * sunflower field, and back out. The corridor narrows before the trees come (a glide, never a snap) and, once
+	 * there, the camera is in no shape */
+	static const int TO[3] = {0, 17, 15};
+	for (int k = 0; k < 3; k++)
+		for (int side = -1; side <= 1; side += 2) {
+			const float dt = 1.0f / 60;
+			og_wstate s;
+			og_world_init(&s, 1);
+			s.place = s.placeB = 12;
+			s.camZ = 5000 + 300 * k;
+			og_pad p;
+			og_pad_init(&p);
+			og_pad_in in = {(float)side, 0, 0, 0, 0, 0};
+			og_pad_set(&p, &in);
+			shp_ctx G;
+			memset(&G, 0, sizeof(G));
+			G.px = 0.002f;
+			G.seedx = (float)(1 + TO[k] * 7919);
+			float pa[OG_NPARAM][4], pb[OG_NPARAM][4];
+			double max_dx = 0, prev = 0, start_lat = 0, end_lat = 0;
+			int hits = 0, there = 0;
+			for (int f = 0; f < 60 * 80; f++) {
+				if (f == 120)
+					og_world_request_place(&s, TO[k], 0, 6);
+				if (f == 60 * 42)
+					og_world_request_place(&s, 12, 0, 6);
+				og_pad_out o;
+				og_pad_step(&p, dt, &o);
+				s.pad = o;
+				og_world_drive(&s, dt, 0, 0, 0, 0, 0);
+				og_journey_tick(&s, dt);
+				og_world_params(&s, pa, pb);
+				og_wstate rest = s;
+				rest.pad = (og_pad_out){0, 0, 0, 1, 0, 0, 0, 0};
+				og_cam c0 = og_camera(&rest, pa, pb), c = og_camera(&s, pa, pb);
+				double ox = c.x - c0.x;
+				if (f > 60)
+					max_dx = fmax(max_dx, fabs(ox - prev));
+				prev = ox;
+				if (f == 110)
+					start_lat = fabs(ox);
+				if (s.place == TO[k] && !og_world_band_active(&s) && s.placeB == TO[k]) {
+					there++;
+					end_lat += fabs(ox);
+					memcpy(G.P, pa, sizeof(G.P));
+					og_frame_uniforms u;
+					og_cam fc;
+					og_frame(&s, 480, 270, &u, &fc);
+					memcpy(G.sea, u.sea, sizeof(G.sea));
+					G.T = (float)s.T;
+					G.sway = s.sway;
+					for (int zi = (int)floor(c.z / 0.3) + 1; zi * 0.3 <= c.z + 0.7; zi++)
+						hits += shp_solid(&G, c.x, c.y, zi, NULL) && !shp_solid(&G, c0.x, c0.y, zi, NULL);
+				}
+			}
+			printf("pad_corridor: desert -> %s -> desert, %s held: %.2f u, in %s %.2f u on average (%d frames), worst step "
+			       "%.3f u/frame, %d frames in a shape\n",
+			       og_place_id(TO[k]), side < 0 ? "left" : "right", start_lat, og_place_id(TO[k]), there ? end_lat / there : 0,
+			       there, max_dx, hits);
+			CHECK(start_lat > 2.49, "desert: full reach %.3f", start_lat);
+			CHECK(there > 600, "the flight never got into %s (%d frames)", og_place_id(TO[k]), there);
+			CHECK(max_dx <= 0.12, "desert -> %s: the camera moved %.3f u sideways in one frame", og_place_id(TO[k]), max_dx);
+			CHECK(hits == 0, "desert -> %s: the camera entered a shape on %d frames", og_place_id(TO[k]), hits);
+			CHECK(fabs(prev) > 2.49, "back in the desert the steer reaches %.3f again", fabs(prev));
+		}
 }
 
 /* R2 surge through og_pad and the drive (the whole path, one ease): a full press reaches 90 % of the push within
@@ -1278,6 +1549,8 @@ int main(void)
 	pad_hooks();
 	place_random();
 	pad_surge_times();
+	pad_reach_tables();
+	pad_corridor();
 	if (fails) {
 		printf("%d failure(s)\n", fails);
 		return 1;
