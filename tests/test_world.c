@@ -459,7 +459,8 @@ static void band_spam(void)
 
 /* band_ease: a band starts with weight 0 at every z (og_frame and the palette are the idle frame's exactly,
  * though the band starts inside the far reads at cam.z + 30 .. 70), its ease rises 0 -> 1 over OG_BAND_EASE_S
- * by small steps, and a band never ends before its ease is full (a quick band at a high rate). */
+ * by small steps, and a band never ends before its ease has been full for OG_BAND_SETTLE_S (a quick band at a
+ * high rate). */
 static void band_ease(void)
 {
 	og_wstate idle, s;
@@ -499,9 +500,12 @@ static void band_ease(void)
 	s.camZ = s.band1 + 10;
 	og_journey_tick(&s, 1.0f / 60);
 	CHECK(og_world_band_active(&s) && s.place == 0, "band past the camera waits for its ease");
-	for (int k = 0; k < 4 * 60 + 2; k++)
+	for (int k = 0; k < (int)(OG_BAND_EASE_S * 60) + 2; k++)
 		og_journey_tick(&s, 1.0f / 60);
-	CHECK(!og_world_band_active(&s) && s.place == 5, "band ends once its ease is full");
+	CHECK(og_world_band_active(&s) && og_band_ease(&s) == 1.0f, "ease full: the band still settles");
+	for (int k = 0; k < (int)(OG_BAND_SETTLE_S * 60) + 2; k++)
+		og_journey_tick(&s, 1.0f / 60);
+	CHECK(!og_world_band_active(&s) && s.place == 5, "band ends once its ease has been full OG_BAND_SETTLE_S");
 }
 
 static int in_next(int from, int to);
@@ -647,7 +651,8 @@ static void band_no_jolt(void)
 		s.place = 13;
 		s.ref_water_step = ref;
 		og_world_request_place(&s, 7, 0, 19);
-		s.band_age = OG_BAND_EASE_S; /* the ease is full (this walks camZ through the band without ticking) */
+		/* the ease is full (this walks camZ through the band without ticking) */
+		s.band_age = OG_BAND_EASE_S + OG_BAND_SETTLE_S;
 		double b0 = s.band0, b1 = s.band1;
 		float pa[OG_NPARAM][4], pb[OG_NPARAM][4];
 		og_frame_uniforms u;

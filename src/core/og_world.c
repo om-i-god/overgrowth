@@ -10,7 +10,8 @@
  *    them would re-seed all of that in one frame; the ease fades it in instead. The reference's Journey
  *    starts the next band 12 u ahead (band[1]+18 when camZ passes band[1]+6) with no ease: that pop is what
  *    this replaces. (v0.2 kept the band 70 u out, past every read, so a request took ~17 s to show at
- *    Speed 1.) A band also ends only once its ease is full, so a short band at a high rate never steps.
+ *    Speed 1.) A band also ends only once its ease has been full for OG_BAND_SETTLE_S (1 s), so a short band
+ *    at a high rate never steps, nor does the per-second cloud-cover dissolve (COVW) that follows its change.
  *    Journey keeps v0.2's pace: its bands start at least OG_JOURNEY_LEAD (70 u) ahead.
  *  - Band length is the Grow-in distance (growin_s * 1.6 * speed; the reference's fixed 30 u ~ 19 s).
  *  - journeyTick's time advance is og_time_drift (Time = Drift is its own setting in the plugin).
@@ -286,7 +287,7 @@ void og_world_init(og_wstate *s, unsigned seed)
 		s->recent[i] = -1;
 	s->pending = -1;
 	s->growin_s = 19;
-	s->band_age = OG_BAND_EASE_S;
+	s->band_age = OG_BAND_EASE_S + OG_BAND_SETTLE_S;
 	s->music_gate = 1;
 	s->rate = (float)OG_BASE;
 	s->sway = 1;
@@ -995,10 +996,11 @@ void og_world_request_place(og_wstate *s, int place, int quick, float growin_s)
 
 void og_journey_tick(og_wstate *s, float dt)
 {
-	if (band_exists(s) && s->band_age < OG_BAND_EASE_S && dt > 0)
-		s->band_age = fminf(OG_BAND_EASE_S, s->band_age + dt);
-	/* a band ends once the camera is past it and its ease is full (else the weight behind it would step) */
-	if (band_exists(s) && s->camZ > s->band1 + 6 && s->band_age >= OG_BAND_EASE_S) {
+	if (band_exists(s) && s->band_age < OG_BAND_EASE_S + OG_BAND_SETTLE_S && dt > 0)
+		s->band_age = fminf(OG_BAND_EASE_S + OG_BAND_SETTLE_S, s->band_age + dt);
+	/* a band ends once the camera is past it and its ease has been full for OG_BAND_SETTLE_S (else the weight
+	 * behind it, or the cloud cover's per-second dissolve, would step) */
+	if (band_exists(s) && s->camZ > s->band1 + 6 && s->band_age >= OG_BAND_EASE_S + OG_BAND_SETTLE_S) {
 		double end = s->band1;
 		s->place = s->placeB;
 		band_clear(s);

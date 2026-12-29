@@ -87,7 +87,7 @@ struct og_source {
 	struct {
 		int place, placeB, pending, target, journey, season, weather, w, h, iw, ih, frozen;
 		double band0, band1, camZ, T;
-		float time, rate, lift, sway, glide;
+		float time, rate, lift, sway, glide, covw;
 		int nbf; /* the last drawn frame's on-screen birds and fireflies (tests: og_state "nbf") */
 	} pub;
 	volatile long width, height;    /* get_width/get_height, any thread */
@@ -103,6 +103,7 @@ struct og_source {
 	int applied; /* the last `want` handed to the world */
 	int a_time, a_season, a_weather; /* the time / season / weather settings applied (a_time -1 = none yet) */
 	float glide;                     /* 0..1 since the last time / season / weather change, 1 = idle */
+	float band_covw;                 /* og_band_covw this tick (og_state "covw") */
 	og_wstate from_state;            /* the world's time / season / weather before the change: the glide's start,
 					  * recomputed on the live camera every frame */
 	int from_drift;                  /* the old time setting was Drift: its stars and azimuth were the eased ones */
@@ -355,11 +356,11 @@ static void og_proc_state(void *data, calldata_t *cd)
 		    "{\"place\":%d,\"placeB\":%d,\"band\":[%.6f,%.6f],\"band_active\":%d,\"pending\":%d,\"journey\":%d,"
 		    "\"time\":%.6f,\"season\":%d,\"weather\":%d,\"camZ\":%.6f,\"T\":%.6f,\"speed_eff\":%.6f,"
 		    "\"lift\":%.6f,\"sway\":%.6f,\"glide\":%.6f,\"frozen\":%d,\"w\":%d,\"h\":%d,\"iw\":%d,\"ih\":%d,"
-		    "\"nbf\":%d}",
+		    "\"nbf\":%d,\"covw\":%.6f}",
 		    f->pub.place, f->pub.placeB, f->pub.band0, f->pub.band1, f->pub.band0 < OG_BAND_NONE ? 1 : 0,
 		    f->pub.pending, f->pub.journey, (double)f->pub.time, f->pub.season, f->pub.weather, f->pub.camZ,
 		    f->pub.T, (double)f->pub.rate, (double)f->pub.lift, (double)f->pub.sway, (double)f->pub.glide,
-		    f->pub.frozen, f->pub.w, f->pub.h, f->pub.iw, f->pub.ih, f->pub.nbf);
+		    f->pub.frozen, f->pub.w, f->pub.h, f->pub.iw, f->pub.ih, f->pub.nbf, (double)f->pub.covw);
 	pthread_mutex_unlock(&f->mu);
 	calldata_set_string(cd, "json", j.array);
 	dstr_free(&j);
@@ -471,6 +472,7 @@ static void og_publish(og_source *f)
 	f->pub.lift = s->lift;
 	f->pub.sway = s->sway;
 	f->pub.glide = f->glide;
+	f->pub.covw = f->band_covw;
 	f->pub.frozen = f->frozen;
 	f->pub.w = (int)os_atomic_load_long(&f->width);
 	f->pub.h = (int)os_atomic_load_long(&f->height);
@@ -633,6 +635,26 @@ static void og_glide_start(og_source *f)
 		f->glide = 0.0f;
 }
 
+/* a band's cloud cover (CLD.x, eased in over og_band_ease and sliding with the camera) dissolves cloud by cloud
+ * too: its change over the last second, in SUN.w units (the shader's cover is (SUN.w - COVW x bay) x CLD.x),
+ * joins COVW. 0 with no band. */
+static float og_band_covw(const og_wstate *s)
+{
+	if (!og_world_band_active(s))
+		return 0.0f;
+	/* the state one second ago: band_age runs on to OG_BAND_EASE_S + OG_BAND_SETTLE_S, so once the ease has been
+	 * full a second this ease is 1 too and COVW is back at 0 before the band can end (og_journey_tick) */
+	og_wstate p = *s;
+	p.band_age = fmaxf(0.0f, p.band_age - OG_BAND_SETTLE_S);
+	p.camZ -= p.rate * OG_BAND_SETTLE_S;
+	og_frame_uniforms u0, u1;
+	og_cam c0, c1;
+	og_frame(s, 480, 270, &u0, &c0); /* CLD and SUN do not depend on the size */
+	og_frame(&p, 480, 270, &u1, &c1);
+	float cx = u0.cld[0], d = fabsf(u0.sun[3] * cx - u1.sun[3] * u1.cld[0]);
+	return cx > 1e-3f ? fminf(d / cx, u0.sun[3]) : 0.0f;
+}
+
 /* applies an og_view request (graphics thread) */
 static void og_apply_view(og_source *f, const og_view_req *v)
 {
@@ -642,7 +664,7 @@ static void og_apply_view(og_source *f, const og_view_req *v)
 		s->place = s->placeB = v->place;
 		s->band0 = OG_BAND_NONE;
 		s->band1 = OG_BAND_NONE + 1;
-		s->band_age = OG_BAND_EASE_S;
+		s->band_age = OG_BAND_EASE_S + OG_BAND_SETTLE_S;
 		s->pending = -1;
 		/* Journey is off now: the request is this place, so a later Journey (setting or hotkey) applies again
 		 * and the old want is not re-applied over the view */
@@ -764,6 +786,8 @@ static void og_tick(void *data, float seconds)
 	s->pnight_on = f->a_time == OG_TIME_DRIFT && !f->frozen;
 	s->pnight = f->night_e;
 
+	f->band_covw = og_band_covw(s);
+
 	f->tick_seq++;
 	og_publish(f);
 }
@@ -785,20 +809,7 @@ static void og_build_frame(og_source *f, int iw, int ih)
 		og_time_blend(fmodf(f->world.time - 1.0f / 70.0f + 5.0f, 5.0f), &t1);
 		fr->covw = fabsf(t0.cov - t1.cov);
 	}
-	if (og_world_band_active(&f->world)) {
-		/* a band's cloud cover (CLD.x, eased in over og_band_ease and sliding with the camera) dissolves cloud by
-		 * cloud too: its change over the last second, in SUN.w units (the shader's cover is (SUN.w - COVW x
-		 * bay) x CLD.x), joins COVW */
-		og_wstate p = f->world;
-		p.band_age = fmaxf(0.0f, p.band_age - 1.0f);
-		p.camZ -= p.rate;
-		og_frame_uniforms u1;
-		og_cam c1;
-		og_frame(&p, iw, ih, &u1, &c1);
-		float cx = fr->u.cld[0], d = fabsf(fr->u.sun[3] * cx - u1.sun[3] * u1.cld[0]);
-		float bw = cx > 1e-3f ? fminf(d / cx, fr->u.sun[3]) : 0.0f;
-		fr->covw = fmaxf(fr->covw, bw);
-	}
+	fr->covw = fmaxf(fr->covw, f->band_covw); /* the band's cloud-cover dissolve (og_band_covw, per tick) */
 	if (f->glide < 1.0f) {
 		float g = f->glide, w = g * g * (3.0f - 2.0f * g);
 		/* the old settings on the live camera: the glide's start and the particles' old set. Its stars, glow

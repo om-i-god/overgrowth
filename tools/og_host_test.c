@@ -356,7 +356,7 @@ static void set_str(obs_source_t *s, const char *k, const char *v)
 /* og_state, parsed */
 typedef struct og_state {
 	int place, placeB, band_active, pending, journey, season, weather, frozen, w, h, iw, ih, nbf;
-	double band0, band1, time, camZ, T, speed_eff, lift, glide;
+	double band0, band1, time, camZ, T, speed_eff, lift, glide, covw;
 } og_state;
 
 static double json_num(const char *j, const char *key, double dflt)
@@ -403,6 +403,7 @@ static og_state get_state(obs_source_t *s)
 		r.ih = (int)json_num(j, "ih", 0);
 		r.nbf = (int)json_num(j, "nbf", -1);
 		r.glide = json_num(j, "glide", -1);
+		r.covw = json_num(j, "covw", -1);
 	}
 	calldata_free(&cd);
 	return r;
@@ -1143,24 +1144,34 @@ out:
 	return;
 }
 
-/* band_rt: a place request in flight. old_growth -> desert and meadow -> snow at Speed 1 and Speed 3 (Grow-in
- * 19), two ways:
- *   pinned: og_view t = 10 every frame (the camera and T stand still, the band stays where it started), 6 s from
- *     the request: whatever the new band changes at once (the far reads: backdrop, tint, sea, field) is the only
- *     change, so a one-frame pop is a tile with its whole path in one frame;
- *   unpinned flight, 40 s from the request.
- * Each: no tile's largest one-frame step over JUMP_SHARE of its path (see jumps). Fails at Speed 1, warns at
+/* band_rt: a place request in flight. old_growth -> desert, meadow -> snow and snow -> meadow (to a cloudy sky)
+ * at Speed 1 and Speed 3 (Grow-in 19), three ways:
+ *   pinned start: og_view t = 10 every frame (the camera and T stand still, the band stays where it started),
+ *     6 s from the request: whatever the new band changes at once (the far reads: backdrop, tint, sea, field) is
+ *     the only change, so a one-frame pop is a tile with its whole path in one frame;
+ *   pinned end: the request at t = 10, then the camera parked 2 u past band1 + 6 (one frame; the measure starts
+ *     after it): the band eases in around the still camera and ends there (a band waits for its ease), 8 s, and
+ *     the band must be over by then: anything the band's end steps (the cloud cover's COVW) shows the same way;
+ *   unpinned flight from the request until the band is over plus 1 s, at least 40 s.
+ * Each: no tile's largest one-frame step over JUMP_SHARE of its path (see jumps); pinned end and flight: the band
+ * is over, and on its last frame the cloud cover's band dissolve (og_state covw) is back at 0 (<= BAND_END_COVW). Fails at Speed 1, warns at
  * Speed 3 (growin's ruling). */
+#define BAND_END_COVW 0.002
 static void case_band_rt(void)
 {
 	const char *c = "band_rt";
-	static const int PA[2] = {0, 6}, PB[2] = {12, 9}; /* old_growth -> desert, meadow -> snow */
+	static const int PA[3] = {0, 6, 9}, PB[3] = {12, 9, 6}; /* old_growth -> desert, meadow -> snow, snow -> meadow */
 	static const double SPEED[2] = {1.0, 3.0};
+	static const char *MODE[3] = {"flight", "pinned", "end"};
 	int bad = 0;
 	char why[1024] = "";
-	for (int pin = 1; pin >= 0; pin--)
+	const char *only_mode = getenv("OG_BAND_RT_MODE"); /* iterate on one mode: flight, pinned or end */
+	for (int mode = 1; mode <= 3; mode++)
 		for (int si = 0; si < 2; si++)
-			for (int pi = 0; pi < 2; pi++) {
+			for (int pi = 0; pi < 3; pi++) {
+				int md = mode % 3; /* pinned start, pinned end, flight */
+				if (only_mode && strcmp(only_mode, MODE[md]))
+					continue;
 				obs_data_t *x = obs_data_create();
 				obs_data_set_int(x, "growin", 19);
 				obs_data_set_double(x, "speed", SPEED[si]);
@@ -1169,45 +1180,68 @@ static void case_band_rt(void)
 				static jumps j;
 				memset(&j, 0, sizeof(j));
 				for (int n = 1; n <= 60; n++) {
-					if (pin)
+					if (md)
 						view(s, "{\"t\":10}");
-					frame f = step(s, n == 60, NULL);
-					if (n == 60)
+					frame f = step(s, n == 60 && md != 2, NULL);
+					if (n == 60 && md != 2)
 						jumps_frame(&j, f, 0);
 					else
 						frame_free(&f);
 				}
 				set_str(s, "place", place_id(PB[pi]));
-				int frames = pin ? 360 : 2400;
+				double t_end = 10;
+				if (md == 2) {
+					view(s, "{\"t\":10}");
+					frame f = step(s, 0, NULL);
+					frame_free(&f);
+					og_state st = get_state(s);
+					t_end = 10 + (st.band1 + 8 - st.camZ) / OG_BASE;
+					view(s, "{\"t\":%.4f}", t_end);
+					f = step(s, 1, NULL);
+					jumps_frame(&j, f, 0);
+				}
+				int frames = md == 1 ? 360 : md == 2 ? 480 : 2400, over = -1;
+				double covw_last = 0, covw_max = 0; /* og_state covw: on the band's last frame, and the most */
 				int snap = getenv("OG_JUMP_SNAP") ? atoi(getenv("OG_JUMP_SNAP")) : -1;
-				for (int n = 1; n <= frames; n++) {
-					if (pin)
-						view(s, "{\"t\":10}");
+				for (int n = 1; n <= frames || (md == 0 && (over < 0 || n <= over + 60) && n <= 6000); n++) {
+					if (md)
+						view(s, "{\"t\":%.4f}", t_end);
 					frame f = step(s, 1, NULL);
 					if (n == snap || n == snap - 1) {
 						char nm[96];
-						snprintf(nm, sizeof(nm), "band_%s_%s_%d_%s_%d", pin ? "pin" : "fly", place_id(PA[pi]),
-							 (int)SPEED[si], place_id(PB[pi]), n);
+						snprintf(nm, sizeof(nm), "band_%s_%s_%d_%s_%d", MODE[md], place_id(PA[pi]), (int)SPEED[si],
+							 place_id(PB[pi]), n);
 						write_ppm(&f, nm);
 					}
 					jumps_frame(&j, f, n);
+					og_state st = get_state(s);
+					if (over < 0 && !st.band_active)
+						over = n;
+					if (over < 0)
+						covw_last = st.covw;
+					covw_max = fmax(covw_max, st.covw);
 				}
 				double sts, pa;
 				int at;
 				double sh = jumps_share(&j, &sts, &pa, &at);
-				int ok = sh <= JUMP_SHARE;
-				printf("  %s Speed %.0f %-10s -> %-6s worst share %.3f (tile step %.4f of path %.4f, frame %4d; limit "
-				       "%.2f)  %s\n", pin ? "pinned" : "flight", SPEED[si], place_id(PA[pi]), place_id(PB[pi]), sh, sts,
-				       pa, at, JUMP_SHARE, ok ? "ok" : SPEED[si] <= 1.0 ? "OVER" : "over (warn: Speed > 1)");
+				/* the band's end: its cloud-cover dissolve (COVW) must be back at 0 first, or the thinned clouds fill
+				 * in in one frame (a small step next to the band's dissolve, so the share alone misses it) */
+				int covw_ok = md == 1 || covw_last <= BAND_END_COVW;
+				int ok = sh <= JUMP_SHARE && (md == 1 || over >= 0) && covw_ok;
+				printf("  %-6s Speed %.0f %-10s -> %-6s worst share %.3f (tile step %.4f of path %.4f, frame %4d; limit "
+				       "%.2f; band over at frame %d, COVW there %.4f, most %.4f)  %s\n", MODE[md], SPEED[si],
+				       place_id(PA[pi]), place_id(PB[pi]), sh, sts, pa, at, JUMP_SHARE, over, covw_last, covw_max,
+				       ok ? "ok" : SPEED[si] <= 1.0 ? "OVER" : "over (warn: Speed > 1)");
 				if (!ok && SPEED[si] <= 1.0) {
 					bad++;
 					size_t l = strlen(why);
-					snprintf(why + l, sizeof(why) - l, "%s%s %s->%s", bad > 1 ? "; " : "", pin ? "pinned" : "flight",
-						 place_id(PA[pi]), place_id(PB[pi]));
+					snprintf(why + l, sizeof(why) - l, "%s%s %s->%s", bad > 1 ? "; " : "", MODE[md], place_id(PA[pi]),
+						 place_id(PB[pi]));
 				}
 				if (!ok && SPEED[si] > 1.0)
-					printf("WARN %s: %s %s->%s at Speed %.0f share %.3f > %.2f (informational above Speed 1)\n", c,
-					       pin ? "pinned" : "flight", place_id(PA[pi]), place_id(PB[pi]), SPEED[si], sh, JUMP_SHARE);
+					printf("WARN %s: %s %s->%s at Speed %.0f share %.3f (limit %.2f), band-end COVW %.4f (limit %.3f) "
+					       "(informational above Speed 1)\n", c, MODE[md], place_id(PA[pi]), place_id(PB[pi]), SPEED[si], sh,
+					       JUMP_SHARE, covw_last, BAND_END_COVW);
 				frame_free(&j.prev);
 				obs_source_release(s);
 			}

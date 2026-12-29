@@ -24,6 +24,8 @@
 #define OG_BAND_QUICK 6.0     /* quick (controller L/R) band length, units */
 #define OG_BAND_LEAD 30.0     /* a requested band starts this far ahead of the camera (see og_world.c) */
 #define OG_BAND_EASE_S 4.0f   /* a new band's weight eases in over this many seconds from its start (og_band_ease) */
+#define OG_BAND_SETTLE_S 1.0f /* a band ends no sooner than this long after its ease is full, so per-second
+                               * measures of its change (the cloud cover's COVW) are back at 0 when it ends */
 #define OG_JOURNEY_HOLD 18.0  /* Journey: units between one band's end and the next band's start */
 #define OG_JOURNEY_LEAD 70.0  /* Journey: a scheduled band starts at least this far ahead (v0.2's pace: a place ~65 s) */
 #define OG_PUSH_TAU 0.6f      /* music push and Hold easing, seconds (v0.1's eased path) */
@@ -58,7 +60,8 @@ typedef struct og_wstate {
 	int pending;            /* deferred place request (-1 = none); latest wins */
 	int pending_quick;      /* that request's quick flag */
 	float growin_s;         /* Grow-in setting, seconds (band length = growin_s * OG_BASE * speed) */
-	float band_age;         /* seconds since the band started, capped at OG_BAND_EASE_S (og_world_init: the cap) */
+	float band_age;         /* seconds since the band started, capped at OG_BAND_EASE_S + OG_BAND_SETTLE_S
+				 * (og_world_init: the cap) */
 	/* og_world_drive (the plugin's audio mapping; the reference has none) */
 	float push_eased;       /* push, one-pole tau OG_PUSH_TAU */
 	float music_gate;       /* 1 music applies .. 0 Hold, eased with the same tau (never steps) */
@@ -163,7 +166,8 @@ void og_journey_set(og_wstate *s, int on);
 /* request a place: starts a band OG_BAND_LEAD ahead if idle, otherwise stores it as pending (latest
  * wins). Band length = quick ? OG_BAND_QUICK : growin_s * OG_BASE * speed, fixed at band start. */
 void og_world_request_place(og_wstate *s, int place, int quick, float growin_s);
-int og_world_band_active(const og_wstate *s); /* a band is growing in (until camZ passes band1 + 6) */
+/* a band is growing in: until camZ passes band1 + 6 and its ease has been full for OG_BAND_SETTLE_S */
+int og_world_band_active(const og_wstate *s);
 /* the band's ease, 0..1: smoothstep of band_age over OG_BAND_EASE_S. Every band weight (the CPU's and the
  * shader's BANDE) is smoothstep(band0, band1, z) x this, so a band that starts inside the far reads fades in
  * over time instead of popping; 1 once the band is older than OG_BAND_EASE_S (and with no band). */
