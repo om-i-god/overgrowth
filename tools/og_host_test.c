@@ -355,7 +355,7 @@ static void set_str(obs_source_t *s, const char *k, const char *v)
 
 /* og_state, parsed */
 typedef struct og_state {
-	int place, placeB, band_active, pending, journey, season, weather, frozen, w, h, iw, ih, nbf;
+	int place, placeB, band_active, pending, journey, season, weather, frozen, w, h, iw, ih, nbf, nb, nf;
 	double band0, band1, time, camZ, T, speed_eff, lift, glide, covw;
 } og_state;
 
@@ -402,6 +402,8 @@ static og_state get_state(obs_source_t *s)
 		r.iw = (int)json_num(j, "iw", 0);
 		r.ih = (int)json_num(j, "ih", 0);
 		r.nbf = (int)json_num(j, "nbf", -1);
+		r.nb = (int)json_num(j, "nb", -1);
+		r.nf = (int)json_num(j, "nf", -1);
 		r.glide = json_num(j, "glide", -1);
 		r.covw = json_num(j, "covw", -1);
 	}
@@ -1144,6 +1146,83 @@ out:
 	return;
 }
 
+/* hotkey_journey: a place key with Journey on. Two Journey sources (the same seed: identical frames), Speed 1,
+ * Grow-in 19, flown in lockstep without drawing until the first Journey place change (the frame the next Journey
+ * place is picked). Then the place key (the place setting -> desert, never a Journey pick from old_growth's
+ * neighbours) on one of them. The new place shows (worst tile vs the other source over LATENCY_TILE) within
+ * LATENCY_MAX_S, and over HJ_RUN_S from the key no tile's largest one-frame step is over JUMP_SHARE of its path. */
+#define HJ_RUN_S 15
+static void case_hotkey_journey(void)
+{
+	const char *c = "hotkey_journey";
+	const double dt = atof(FIXED_DT);
+	obs_data_t *x = obs_data_create();
+	obs_data_set_int(x, "growin", 19);
+	obs_data_set_double(x, "speed", 1.0);
+	obs_source_t *s = make_source("og_hj", "journey", x), *r = make_source("og_hj_ref", "journey", x);
+	obs_data_release(x);
+	og_state st = get_state(s);
+	int p0 = -1, n = 0;
+	while (++n <= 12000) {
+		wait_tick();
+		st = get_state(s);
+		if (p0 < 0)
+			p0 = st.place;
+		else if (st.place != p0)
+			break;
+	}
+	og_state rs = get_state(r);
+	printf("  Journey place change at frame %d: %s -> %s (camZ %.2f; band %s %.2f..%.2f, ref place %s)\n", n,
+	       place_id(p0), place_id(st.place), st.camZ, st.band_active ? "active" : "none", st.band0, st.band1,
+	       place_id(rs.place));
+	const int B = 12; /* desert */
+	static jumps j;
+	memset(&j, 0, sizeof(j));
+	int n_show = -1;
+	double band0 = 0, z0 = st.camZ;
+	{
+		frame f = render(s, 1);
+		jumps_frame(&j, f, 0);
+	}
+	set_str(s, "place", place_id(B));
+	for (int k = 1; k <= HJ_RUN_S * 60; k++) {
+		wait_tick();
+		frame a = render(s, 1);
+		if (n_show < 0) {
+			frame b = render(r, 1);
+			if (tile_max_diff(&a, &b) > LATENCY_TILE)
+				n_show = k;
+			frame_free(&b);
+		}
+		jumps_frame(&j, a, k);
+		if (k == 1) {
+			og_state t = get_state(s);
+			band0 = t.band0;
+			printf("  key -> %s: journey %d, band %s toward %s %.2f u ahead, pending %s\n", place_id(B), t.journey,
+			       t.band_active ? "active" : "none", t.placeB >= 0 ? place_id(t.placeB) : "-", t.band0 - z0,
+			       t.pending >= 0 ? place_id(t.pending) : "-");
+		}
+	}
+	(void)band0;
+	double sts, pa;
+	int at;
+	double sh = jumps_share(&j, &sts, &pa, &at);
+	double lat = n_show >= 0 ? n_show * dt : -1;
+	printf("  first visible (tile > %.2f) after %.2f s (limit %.1f s); worst share %.3f (tile step %.4f of path %.4f, "
+	       "frame %d; limit %.2f)\n", LATENCY_TILE, lat, LATENCY_MAX_S, sh, sts, pa, at, JUMP_SHARE);
+	frame_free(&j.prev);
+	obs_source_release(s);
+	obs_source_release(r);
+	if (!(lat >= 0 && lat <= LATENCY_MAX_S))
+		FAILF(c, "with Journey on the key's place shows after %.2f s (want <= %.1f s; -1 = not within %d s)", lat,
+		      LATENCY_MAX_S, HJ_RUN_S);
+	if (!(sh <= JUMP_SHARE))
+		FAILF(c, "worst share %.3f > %.2f", sh, JUMP_SHARE);
+	printf("PASS %s\n", c);
+out:
+	return;
+}
+
 /* band_rt: a place request in flight. old_growth -> desert, meadow -> snow and snow -> meadow (to a cloudy sky)
  * at Speed 1 and Speed 3 (Grow-in 19), three ways:
  *   pinned start: og_view t = 10 every frame (the camera and T stand still, the band stays where it started),
@@ -1523,13 +1602,16 @@ out:
 }
 
 /* drift_birds: Drift on meadow (clear), flying at real speed (not pinned) from 0.05 before 3.5 and 4.5 for 7 s:
- * the on-screen birds and fireflies the source drew (og_state "nbf") never change by more than BIRDS_STEP of
- * the run's largest count in one frame: they thin out and fill in with the eased night. */
+ * the on-screen birds and the on-screen fireflies the source drew (og_state "nb", "nf"; at 4.5 one thins while the
+ * other fills, so their sum could hide a swap) each never change by more than BIRDS_STEP of that count's largest
+ * value in the run (at least one: a single particle crossing the frame edge) in one frame: they thin out and
+ * fill in with the eased night. */
 #define BIRDS_STEP 0.25
 static void case_drift_birds(void)
 {
 	const char *c = "drift_birds";
 	static const double AT[2] = {3.5, 4.5};
+	static const char *KIND[2] = {"birds", "fireflies"};
 	int bad = 0;
 	char why[256] = "";
 	for (int ai = 0; ai < 2; ai++) {
@@ -1543,27 +1625,38 @@ static void case_drift_birds(void)
 			frame f = step(s, 0, NULL);
 			frame_free(&f);
 		}
-		int prev = get_state(s).nbf, mx = prev, worst = 0, worst_at = -1, worst_from = 0, worst_to = 0;
+		og_state st = get_state(s);
+		int prev[2] = {st.nb, st.nf}, mx[2] = {st.nb, st.nf}, worst[2] = {0, 0}, worst_at[2] = {-1, -1};
+		int worst_from[2] = {0, 0}, worst_to[2] = {0, 0};
 		for (int n = 1; n <= 420; n++) {
 			frame f = step(s, 0, NULL);
 			frame_free(&f);
-			int k = get_state(s).nbf;
-			if (k > mx)
-				mx = k;
-			if (abs(k - prev) > worst) {
-				worst = abs(k - prev);
-				worst_at = n;
-				worst_from = prev;
-				worst_to = k;
+			st = get_state(s);
+			int k2[2] = {st.nb, st.nf};
+			for (int t = 0; t < 2; t++) {
+				int k = k2[t];
+				if (k > mx[t])
+					mx[t] = k;
+				if (abs(k - prev[t]) > worst[t]) {
+					worst[t] = abs(k - prev[t]);
+					worst_at[t] = n;
+					worst_from[t] = prev[t];
+					worst_to[t] = k;
+				}
+				prev[t] = k;
 			}
-			prev = k;
 		}
 		double tm = get_state(s).time;
-		int ok = prev >= 0 && mx > 0 && worst <= BIRDS_STEP * mx && tm > AT[ai] + 0.01;
-		printf("  meadow through %.1f (now %.3f): largest one-frame change %d (%d -> %d at frame %d) of max %d "
-		       "(limit %.0f%%)  %s\n", AT[ai], tm, worst, worst_from, worst_to, worst_at, mx, BIRDS_STEP * 100,
-		       ok ? "ok" : "OVER");
-		if (!ok) {
+		int ok_all = tm > AT[ai] + 0.01 && mx[0] + mx[1] > 0;
+		for (int t = 0; t < 2; t++) {
+			double lim = fmax(1.0, BIRDS_STEP * mx[t]);
+			int ok = prev[t] >= 0 && worst[t] <= lim;
+			ok_all = ok_all && ok;
+			printf("  meadow through %.1f (now %.3f): %-9s largest one-frame change %d (%d -> %d at frame %d) of max %d "
+			       "(limit %.1f = max(1, %.0f%%))  %s\n", AT[ai], tm, KIND[t], worst[t], worst_from[t], worst_to[t],
+			       worst_at[t], mx[t], lim, BIRDS_STEP * 100, ok ? "ok" : "OVER");
+		}
+		if (!ok_all) {
 			bad++;
 			size_t l = strlen(why);
 			snprintf(why + l, sizeof(why) - l, "%sat %.1f", bad > 1 ? "; " : "", AT[ai]);
@@ -1571,7 +1664,7 @@ static void case_drift_birds(void)
 		obs_source_release(s);
 	}
 	if (bad)
-		FAILF(c, "birds / fireflies swap in one frame: %s", why);
+		FAILF(c, "birds or fireflies swap in one frame: %s", why);
 	printf("PASS %s\n", c);
 out:
 	return;
@@ -2176,7 +2269,8 @@ static void case_budget(void)
 	obs_leave_graphics();
 	bfree(err);
 	if (!ok) {
-		printf("WARN budget: pixel.effect did not load for timing\n");
+		printf("FAIL budget: pixel.effect did not load for timing\n");
+		fails++;
 		return;
 	}
 	int over = 0;
@@ -2677,6 +2771,7 @@ int main(int argc, char **argv)
 		     {"glide_chain", case_glide_chain},
 		     {"hotkey_latency", case_hotkey_latency},
 		     {"band_rt", case_band_rt},
+		     {"hotkey_journey", case_hotkey_journey},
 		     {"glide_drift", case_glide_drift},
 		     {"drift_birds", case_drift_birds},
 		     {"far_z", case_far_z},

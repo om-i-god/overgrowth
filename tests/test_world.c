@@ -508,6 +508,27 @@ static void band_ease(void)
 	CHECK(!og_world_band_active(&s) && s.place == 5, "band ends once its ease has been full OG_BAND_SETTLE_S");
 }
 
+/* band_lead_rate: at a high flight rate (Grow-in 4, Speed 3, full music push) a band starts far enough ahead
+ * that the camera cannot reach it before its ease is full; at Speed 1 (even fully pushed) the lead is
+ * OG_BAND_LEAD exactly */
+static void band_lead_rate(void)
+{
+	static const float RATE[3] = {(float)OG_BASE, (float)OG_BASE * 2.5f, (float)OG_BASE * 3 * 2.5f};
+	for (int i = 0; i < 3; i++) {
+		og_wstate s;
+		og_world_init(&s, 7);
+		s.speed = i == 2 ? 3.0f : 1.0f;
+		s.rate = RATE[i];
+		og_world_request_place(&s, 5, 0, 4);
+		double lead = s.band0 - s.camZ;
+		if (i < 2)
+			CHECK(near(lead, OG_BAND_LEAD, 1e-9), "rate %.1f u/s: lead %.2f (want %.0f)", RATE[i], lead, OG_BAND_LEAD);
+		CHECK(lead / RATE[i] >= OG_BAND_EASE_S, "rate %.1f u/s: lead %.2f u reached in %.2f s, before the %.0f s ease",
+		      RATE[i], lead, lead / RATE[i], OG_BAND_EASE_S);
+		printf("band_lead_rate: rate %.1f u/s -> lead %.2f u (%.2f s)\n", RATE[i], lead, lead / RATE[i]);
+	}
+}
+
 static int in_next(int from, int to);
 
 static void journey_runs(void)
@@ -515,8 +536,11 @@ static void journey_runs(void)
 	og_wstate s;
 	og_world_init(&s, 12345);
 	og_journey_set(&s, 1);
-	CHECK(s.journey && s.placeB != s.place && s.band0 >= s.camZ + OG_JOURNEY_LEAD - 1e-6, "journey schedules ahead");
-	int changes = 0, last = s.place, bad = 0;
+	/* Journey plans its next place OG_JOURNEY_LEAD ahead and starts the band only once it is OG_BAND_LEAD ahead
+	 * (a place key until then starts at once instead of waiting a whole Journey grow-in) */
+	CHECK(s.journey && !og_world_band_active(&s) && s.jnext >= 0 && s.jnext != s.place &&
+	      s.jnext_z >= s.camZ + OG_JOURNEY_LEAD - 1e-6, "journey plans ahead (no band yet)");
+	int changes = 0, last = s.place, bad = 0, starts = 0, was_band = 0;
 	double t0 = s.camZ;
 	for (int f = 0; f < 60 * 60 * 30 && changes < 40; f++) { /* up to 30 min */
 		s.T += 1.0 / 60;
@@ -527,14 +551,23 @@ static void journey_runs(void)
 				bad++;
 			last = s.place;
 			changes++;
-			/* no pop: the next band never starts inside the visible range */
-			if (s.band0 < s.camZ + OG_JOURNEY_LEAD - 1e-6)
+			/* the next place is planned at once, at least OG_JOURNEY_LEAD ahead (v0.2's pace) */
+			if (og_world_band_active(&s) || s.jnext < 0 || s.jnext_z < s.camZ + OG_JOURNEY_LEAD - 1e-6)
 				bad++;
 		}
+		/* a Journey band starts OG_BAND_LEAD ahead (within one frame's flight), as a requested band does */
+		if (og_world_band_active(&s) && !was_band) {
+			starts++;
+			if (s.band0 < s.camZ + OG_BAND_LEAD - 1e-6 || s.band0 > s.camZ + OG_BAND_LEAD + OG_BASE / 60 + 1e-6 ||
+			    og_band_ease(&s) > 0.01f)
+				bad++;
+		}
+		was_band = og_world_band_active(&s);
 	}
 	double per = (s.camZ - t0) / OG_BASE / changes;
 	CHECK(changes >= 10, "journey made %d changes", changes);
-	CHECK(bad == 0, "journey: %d moves outside NEXT or bands starting too close", bad);
+	CHECK(bad == 0 && starts >= changes, "journey: %d moves outside NEXT, plans too close or bands not at the lead "
+	      "(%d starts, %d changes)", bad, starts, changes);
 	printf("journey_runs: %d changes, %.1f s per place at Speed 1 (reference ~30 s; LEAD %.0f u)\n", changes, per,
 	       OG_JOURNEY_LEAD);
 	/* same seed, same journey */
@@ -545,25 +578,36 @@ static void journey_runs(void)
 	og_journey_set(&b, 1);
 	fly(&a, 300);
 	fly(&b, 300);
-	CHECK(a.place == b.place && a.placeB == b.placeB && a.band0 == b.band0, "journey deterministic per seed");
-	/* a manual request during a Journey band is deferred, then Journey carries on from it */
+	CHECK(a.place == b.place && a.placeB == b.placeB && a.band0 == b.band0 && a.jnext == b.jnext &&
+	      a.jnext_z == b.jnext_z, "journey deterministic per seed");
+	/* a manual request while Journey's next place is only planned starts at once (the plan is dropped), then
+	 * Journey carries on from it */
 	og_world_init(&s, 3);
 	og_journey_set(&s, 1);
 	fly(&s, 5);
-	int want = s.placeB == 7 ? 8 : 7;
+	int want = s.jnext == 7 ? 8 : 7;
 	og_world_request_place(&s, want, 0, 19);
-	CHECK(s.pending == want && s.placeB != want, "journey: request deferred");
-	while (s.placeB != want && s.camZ < 1e4)
-		fly(&s, 1);
-	CHECK(s.placeB == want && s.pending == -1 && s.journey, "journey: pending grows in next");
+	CHECK(og_world_band_active(&s) && s.placeB == want && s.pending == -1 && s.jnext < 0 &&
+	      near(s.band0, s.camZ + OG_BAND_LEAD, 1e-9), "journey: request before the band starts at once");
 	while (s.place != want && s.camZ < 1e4)
 		fly(&s, 1);
 	fly(&s, 1);
-	CHECK(s.place == want && og_world_band_active(&s) && s.placeB != want, "journey resumes after the request");
+	CHECK(s.place == want && s.journey && s.jnext >= 0 && s.jnext != want, "journey resumes after the request");
+	/* a manual request during a started Journey band is deferred (latest wins) */
+	og_world_init(&s, 3);
+	og_journey_set(&s, 1);
+	while (!og_world_band_active(&s) && s.camZ < 1e4)
+		fly(&s, 1.0f / 60);
+	want = s.placeB == 7 ? 8 : 7;
+	og_world_request_place(&s, want, 0, 19);
+	CHECK(s.pending == want && s.placeB != want, "journey: request during its band deferred");
+	while (s.placeB != want && s.camZ < 1e4)
+		fly(&s, 1);
+	CHECK(s.placeB == want && s.pending == -1 && s.journey, "journey: pending grows in next");
 	/* journey off mid-band lets the band finish (no pop) */
 	og_world_init(&s, 5);
 	og_journey_set(&s, 1);
-	fly(&s, 50); /* band now showing */
+	fly(&s, 35); /* band now showing (planned 70 u ahead, started 30 u ahead after 25 s) */
 	CHECK(og_world_band_active(&s), "journey band active");
 	int pb = s.placeB;
 	og_journey_set(&s, 0);
@@ -1030,6 +1074,7 @@ int main(void)
 	ids_roundtrip();
 	band_spam();
 	band_ease();
+	band_lead_rate();
 	journey_runs();
 	drift_continuity();
 	band_no_jolt();

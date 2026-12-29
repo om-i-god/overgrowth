@@ -88,7 +88,7 @@ struct og_source {
 		int place, placeB, pending, target, journey, season, weather, w, h, iw, ih, frozen;
 		double band0, band1, camZ, T;
 		float time, rate, lift, sway, glide, covw;
-		int nbf; /* the last drawn frame's on-screen birds and fireflies (tests: og_state "nbf") */
+		int nbf, nb, nf; /* the last drawn frame's on-screen birds + fireflies, birds, fireflies (og_state) */
 	} pub;
 	volatile long width, height;    /* get_width/get_height, any thread */
 	volatile long iwidth, iheight;  /* pixel size, any thread */
@@ -356,11 +356,12 @@ static void og_proc_state(void *data, calldata_t *cd)
 		    "{\"place\":%d,\"placeB\":%d,\"band\":[%.6f,%.6f],\"band_active\":%d,\"pending\":%d,\"journey\":%d,"
 		    "\"time\":%.6f,\"season\":%d,\"weather\":%d,\"camZ\":%.6f,\"T\":%.6f,\"speed_eff\":%.6f,"
 		    "\"lift\":%.6f,\"sway\":%.6f,\"glide\":%.6f,\"frozen\":%d,\"w\":%d,\"h\":%d,\"iw\":%d,\"ih\":%d,"
-		    "\"nbf\":%d,\"covw\":%.6f}",
+		    "\"nbf\":%d,\"nb\":%d,\"nf\":%d,\"covw\":%.6f}",
 		    f->pub.place, f->pub.placeB, f->pub.band0, f->pub.band1, f->pub.band0 < OG_BAND_NONE ? 1 : 0,
 		    f->pub.pending, f->pub.journey, (double)f->pub.time, f->pub.season, f->pub.weather, f->pub.camZ,
 		    f->pub.T, (double)f->pub.rate, (double)f->pub.lift, (double)f->pub.sway, (double)f->pub.glide,
-		    f->pub.frozen, f->pub.w, f->pub.h, f->pub.iw, f->pub.ih, f->pub.nbf, (double)f->pub.covw);
+		    f->pub.frozen, f->pub.w, f->pub.h, f->pub.iw, f->pub.ih, f->pub.nbf, f->pub.nb, f->pub.nf,
+		    (double)f->pub.covw);
 	pthread_mutex_unlock(&f->mu);
 	calldata_set_string(cd, "json", j.array);
 	dstr_free(&j);
@@ -862,12 +863,16 @@ static void og_build_frame(og_source *f, int iw, int ih)
 	f->have_last = 1;
 	fr->lift = f->world.lift;
 	fr->sway = f->world.sway;
-	int nbf = 0;
-	for (int i = 0; i < fr->np && i < OG_NPART; i++)
-		nbf += (fr->pt[i][3] == 0.0f || fr->pt[i][3] == 2.0f) && fr->pt[i][0] >= 0.0f && fr->pt[i][0] < (float)iw &&
-		       fr->pt[i][1] >= 0.0f && fr->pt[i][1] < (float)ih;
+	int nb = 0, nf = 0;
+	for (int i = 0; i < fr->np && i < OG_NPART; i++) {
+		int on = fr->pt[i][0] >= 0.0f && fr->pt[i][0] < (float)iw && fr->pt[i][1] >= 0.0f && fr->pt[i][1] < (float)ih;
+		nb += on && fr->pt[i][3] == 0.0f;
+		nf += on && fr->pt[i][3] == 2.0f;
+	}
 	pthread_mutex_lock(&f->mu);
-	f->pub.nbf = nbf;
+	f->pub.nbf = nb + nf;
+	f->pub.nb = nb;
+	f->pub.nf = nf;
 	pthread_mutex_unlock(&f->mu);
 }
 

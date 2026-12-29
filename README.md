@@ -45,13 +45,20 @@ Open the source's **Properties**:
   with the default Grow-in: the horizon, the light and the far edge of the view start to turn within about
   2 s (the new place's first trees and flowers dissolve in there over those 4 s); you fly into it after
   about 19 s, and it is all around you after about 38 s. Higher Speed shortens the flying part (at Speed 3:
-  in it after about 6 s, all around you after about 25 s).
+  in it after about 6 s, all around you after about 25 s). A grow-in lasts until you are through the new
+  place (about 42 s at Speed 1 with the default Grow-in): a change asked for during it waits for it to
+  finish, then starts as above (the latest request wins). So a change shows in about 2 s unless the previous
+  one was less than about 42 s ago.
 - **Journey**: wanders on its own to a neighbouring place (from the forest to the birch grove, from the
   prairie to the meadow, and so on), so the flight travels through related landscapes. Each place grows in
   and then holds for about 48 s of flight: a new place about every 65 s at Speed 1 with the default
-  Grow-in, sooner at higher Speed.
+  Grow-in, sooner at higher Speed. Choosing a place (or a place hotkey) turns Journey off: in the first
+  part of a hold (about 25 s at Speed 1), before Journey's next place has started to show, the chosen place
+  starts at once (about 2 s); once Journey's next place is growing in, the chosen place follows when that
+  grow-in finishes.
 - **Time**: dawn, day, golden hour, dusk or night, or **Drift**, which moves slowly through the day (about
-  70 s per step, night wrapping back to dawn). A change glides the light over about 3 s.
+  70 s per step, night wrapping back to dawn). A change glides the light over about 3 s. A Time, Season or
+  Weather change made during a glide follows right after it (the latest change wins).
 - **Season**: spring blossom, summer green, autumn colour or winter snow, for every place. A change glides
   over about 3 s.
 - **Weather**: clear, mist, rain, snow or drifting petals, over any place. A change glides over about 3 s.
@@ -81,7 +88,8 @@ In OBS **Settings > Hotkeys**, listed under the source's name:
 
 A place chosen by hotkey shows up in the Place setting too. While Journey runs, the setting stays on Journey
 (the places it picks are not written back). A hotkey place takes as long to arrive as a Place change (see
-Place above): bind keys a little ahead of the song.
+Place and Journey above: about 2 s, or after the grow-in already under way): bind keys a little ahead of the
+song.
 
 ## Audio
 

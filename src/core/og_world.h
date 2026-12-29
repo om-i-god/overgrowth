@@ -22,7 +22,7 @@
 #define OG_BASE 1.6           /* flight units per second at Speed 1 */
 #define OG_BAND_NONE 1e9      /* band = [1e9, 1e9+1]: no band */
 #define OG_BAND_QUICK 6.0     /* quick (controller L/R) band length, units */
-#define OG_BAND_LEAD 30.0     /* a requested band starts this far ahead of the camera (see og_world.c) */
+#define OG_BAND_LEAD 30.0     /* a band starts this far ahead of the camera (more at a high rate: og_world.c) */
 #define OG_BAND_EASE_S 4.0f   /* a new band's weight eases in over this many seconds from its start (og_band_ease) */
 #define OG_BAND_SETTLE_S 1.0f /* a band ends no sooner than this long after its ease is full, so per-second
                                * measures of its change (the cloud cover's COVW) are back at 0 when it ends */
@@ -59,6 +59,8 @@ typedef struct og_wstate {
 	int recent[4];          /* Journey: last 4 places picked (-1 = empty) */
 	int pending;            /* deferred place request (-1 = none); latest wins */
 	int pending_quick;      /* that request's quick flag */
+	int jnext;              /* Journey: the next place, planned but its band not started yet (-1 = none) */
+	double jnext_z;         /* Journey: where that band starts (it starts once it is OG_BAND_LEAD ahead) */
 	float growin_s;         /* Grow-in setting, seconds (band length = growin_s * OG_BASE * speed) */
 	float band_age;         /* seconds since the band started, capped at OG_BAND_EASE_S + OG_BAND_SETTLE_S
 				 * (og_world_init: the cap) */
@@ -163,8 +165,9 @@ int og_particles_crossfade_ids(const float opt[OG_NPART][4], const float opf[OG_
  * advances) whether Journey is on or off: it ends bands and applies the pending request. */
 void og_journey_tick(og_wstate *s, float dt);
 void og_journey_set(og_wstate *s, int on);
-/* request a place: starts a band OG_BAND_LEAD ahead if idle, otherwise stores it as pending (latest
- * wins). Band length = quick ? OG_BAND_QUICK : growin_s * OG_BASE * speed, fixed at band start. */
+/* request a place: starts a band OG_BAND_LEAD ahead (more at a high rate) if no band is growing in (a Journey
+ * place only planned is dropped), otherwise stores it as pending (latest wins). Band length = quick ?
+ * OG_BAND_QUICK : growin_s * OG_BASE * speed, fixed at band start. */
 void og_world_request_place(og_wstate *s, int place, int quick, float growin_s);
 /* a band is growing in: until camZ passes band1 + 6 and its ease has been full for OG_BAND_SETTLE_S */
 int og_world_band_active(const og_wstate *s);

@@ -13,7 +13,7 @@ Run this on your own setup before show day. Tick as you go.
 ## Pick a place
 
 - [ ] Step through the 18 places in **Place** with a song playing. Each new place should grow in along the path ahead, never cut.
-- [ ] Try **Time**, **Season** and **Weather** on the places you like (each glides over about 3 s). Note the combinations you want for each song.
+- [ ] Try **Time**, **Season** and **Weather** on the places you like (each glides over about 3 s; a change made during a glide follows right after it, the latest wins). Note the combinations you want for each song.
 - [ ] Try **Grow-in** short (about 6 s) and long (about 25 s) and pick what suits the set.
 - [ ] Press two place changes in a row during a grow-in. The latest request should win, right after the current one finishes.
 
@@ -28,6 +28,7 @@ Run this on your own setup before show day. Tick as you go.
 - [ ] **Settings > Hotkeys**, under the source's name: set *Overgrowth: next place*, *Overgrowth: previous place* and *Overgrowth: Journey on/off*.
 - [ ] Set a key for each place you want to jump to directly (*Overgrowth: Old-growth forest* and so on), one per song if that suits the set.
 - [ ] Press each key mid-song. The place should grow in and the **Place** setting should follow. At Speed 1 the far edge of the view starts to turn within about 2 s (the new place fades in there over about 4 s), you are in it after about 19 s and it is all around you after about 38 s: press a little ahead of the song.
+- [ ] Mind the wait: a key pressed less than about 42 s after the previous place change (Speed 1, default Grow-in) waits for that grow-in to finish, then shows about 2 s later. With Journey on, a key in the first ~25 s after Journey's last place arrived shows in about 2 s; later it waits for Journey's next grow-in.
 
 ## Frame time in real OBS
 

@@ -12,7 +12,10 @@
  *    this replaces. (v0.2 kept the band 70 u out, past every read, so a request took ~17 s to show at
  *    Speed 1.) A band also ends only once its ease has been full for OG_BAND_SETTLE_S (1 s), so a short band
  *    at a high rate never steps, nor does the per-second cloud-cover dissolve (COVW) that follows its change.
- *    Journey keeps v0.2's pace: its bands start at least OG_JOURNEY_LEAD (70 u) ahead.
+ *    The lead grows at a high flight rate (rate x OG_BAND_EASE_S x 1.2: Speed 3 with the full music push), so
+ *    the camera never reaches a band before its ease is full; at Speed 1 it is always OG_BAND_LEAD.
+ *    Journey keeps v0.2's pace: it plans its next place at least OG_JOURNEY_LEAD (70 u) ahead, but starts that
+ *    band only once it is a band's lead ahead (jnext / jnext_z), so until then a place key starts at once.
  *  - Band length is the Grow-in distance (growin_s * 1.6 * speed; the reference's fixed 30 u ~ 19 s).
  *  - journeyTick's time advance is og_time_drift (Time = Drift is its own setting in the plugin).
  *  - setJourney(false) lets the scheduled band finish instead of cancelling it (a pop).
@@ -286,6 +289,7 @@ void og_world_init(og_wstate *s, unsigned seed)
 	for (int i = 0; i < 4; i++)
 		s->recent[i] = -1;
 	s->pending = -1;
+	s->jnext = -1;
 	s->growin_s = 19;
 	s->band_age = OG_BAND_EASE_S + OG_BAND_SETTLE_S;
 	s->music_gate = 1;
@@ -959,10 +963,16 @@ static void schedule_next(og_wstate *s, double from_z)
 		len = 3;
 	}
 	s->recent[len] = n;
-	s->placeB = n;
-	s->band0 = from_z;
-	s->band1 = from_z + band_len(s, 0);
-	s->band_age = 0;
+	s->jnext = n;
+	s->jnext_z = from_z;
+}
+
+/* a band's lead: OG_BAND_LEAD, or more at a high flight rate so the camera cannot reach the band before its
+ * ease is full (1.2 x the distance flown over OG_BAND_EASE_S at the current rate) */
+static double band_lead(const og_wstate *s)
+{
+	double l = (double)s->rate * OG_BAND_EASE_S * 1.2;
+	return l > OG_BAND_LEAD ? l : OG_BAND_LEAD;
 }
 
 static void start_band(og_wstate *s, int place, int quick)
@@ -970,7 +980,7 @@ static void start_band(og_wstate *s, int place, int quick)
 	if (place == s->place)
 		return;
 	s->placeB = place;
-	s->band0 = s->camZ + OG_BAND_LEAD;
+	s->band0 = s->camZ + band_lead(s);
 	s->band1 = s->band0 + band_len(s, quick);
 	s->band_age = 0;
 }
@@ -991,6 +1001,7 @@ void og_world_request_place(og_wstate *s, int place, int quick, float growin_s)
 		return;
 	}
 	s->pending = -1;
+	s->jnext = -1; /* a Journey place only planned (no band yet) gives way: nothing of it is drawn */
 	start_band(s, place, quick);
 }
 
@@ -1015,17 +1026,28 @@ void og_journey_tick(og_wstate *s, float dt)
 				from = s->camZ + OG_JOURNEY_LEAD;
 			schedule_next(s, from);
 		}
-	} else if (s->journey && !band_exists(s)) {
+	} else if (s->journey && !band_exists(s) && s->jnext < 0) {
 		schedule_next(s, s->camZ + (40 > OG_JOURNEY_LEAD ? 40 : OG_JOURNEY_LEAD));
+	}
+	/* Journey's planned place: its band starts once it is a band's lead ahead (never nearer) */
+	if (s->journey && !band_exists(s) && s->jnext >= 0 && s->camZ + band_lead(s) >= s->jnext_z) {
+		double z = s->jnext_z, lead = s->camZ + band_lead(s);
+		s->placeB = s->jnext;
+		s->jnext = -1;
+		s->band0 = z > lead ? z : lead;
+		s->band1 = s->band0 + band_len(s, 0);
+		s->band_age = 0;
 	}
 }
 
 void og_journey_set(og_wstate *s, int on)
 {
 	s->journey = on ? 1 : 0;
-	/* on: schedule now if idle (else og_journey_tick schedules when the band ends). off: a band already
-	 * scheduled is at the visible edge or nearer, so it finishes rather than popping back. */
-	if (on && !band_exists(s)) {
+	/* on: plan now if idle (else og_journey_tick plans when the band ends). off: a planned place is dropped
+	 * (nothing of it is drawn yet); a band already started is showing, so it finishes rather than popping back. */
+	if (!on)
+		s->jnext = -1;
+	if (on && !band_exists(s) && s->jnext < 0) {
 		s->placeB = s->place;
 		schedule_next(s, s->camZ + (40 > OG_JOURNEY_LEAD ? 40 : OG_JOURNEY_LEAD));
 	}
