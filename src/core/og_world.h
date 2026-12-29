@@ -259,8 +259,8 @@ int og_world_target(const og_wstate *s);
  * push_eased x music_gate, surge_e) (surge is not music: neither Music nor Hold gates it); the target is multiplied
  * by speed_mul and clamped to [OG_PAD_RATE_MIN x BASE x speed_e, OG_PAD_RATE_MAX x BASE], under the same rate cap;
  * the lift follows max(flash x music, pad flash). While steer is off rest it also eases the clear corridor
- * (pad_cor: a narrowing with tau = the look-ahead's time / 7, within 0.05 .. 0.4 s, an opening with
- * OG_PAD_COR_WIDEN). With the pad at rest the drive is bit-identical to a run without
+ * (pad_cor_l / _r, two poles: a narrowing with tau per pole = the look-ahead's time / 6, within 0.04 .. 0.35 s,
+ * an opening with OG_PAD_COR_WIDEN per pole). With the pad at rest the drive is bit-identical to a run without
  * a pad (unit-tested with memcmp). That is a statement about two runs of this code: the rate expression was
  * reassociated when the pad came in (the push term is now 1.5 x max(music x push_eased x gate, surge_e)), so with
  * music playing its last bits can differ from the code before the pad (v0.2.1), well under the parity bound. */

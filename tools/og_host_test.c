@@ -2877,10 +2877,12 @@ out:
 
 /* pad_steer_sweep: the controller held at each steer extreme (left, right, up-left, up-right) for OG_SWEEP_SECS
  * (default 30) s of flight in every place (Speed 1, no music). A frame where more than SWEEP_SHARE of the 8 x 8 tiles
- * change by more than SWEEP_TILE (mean absolute difference from the frame before) is a pop: the camera went through a
- * trunk, crown or sunflower card, which fills the frame for a frame or two. Calibration: the same place flown at rest
- * for 10 s must not flag (else the threshold is wrong, and the case says so). The first flagged frame of a run is
- * written as sweep_<place>_<extreme>.ppm with the frame before it. */
+ * change by more than SWEEP_TILE (mean absolute difference from the frame before) pops: a card (trunk, crown,
+ * sunflower) filled the frame and went. The rest camera pops too where crowns hang over the path (hill country's
+ * live oaks and cedars), so each steered flight has a rest flight in lockstep (same place, seed, speed and frames,
+ * created together, before the first tick): a steered pop counts only when the rest flight does not pop on that frame
+ * or the next. Rest pops are printed per place. The first counted pop of a run is written as
+ * sweep_<place>_<extreme>.ppm with the frame before it. */
 #define SWEEP_TILE 0.10
 #define SWEEP_SHARE 0.5
 static int tiles_over(const frame *a, const frame *b, double t)
@@ -2901,40 +2903,80 @@ static int tiles_over(const frame *a, const frame *b, double t)
 		}
 	return n;
 }
-
-/* flies s for n frames (after `warm` unmeasured ones) with json held (NULL: at rest); returns the frames whose
- * changed-tile share is over SWEEP_SHARE, the worst share in *worst and its frame in *at */
-static int sweep_run(obs_source_t *s, const char *json, int warm, int n, double *worst, int *at, const char *dump)
+static int sweep_pop(const frame *a, const frame *b)
 {
-	frame prev = {0};
-	int flagged = 0;
-	*worst = 0;
-	*at = -1;
+	return (double)tiles_over(a, b, SWEEP_TILE) / (TILES * TILES) > SWEEP_SHARE;
+}
+
+typedef struct {
+	int steer_pops, rest_pops, counted, first; /* first counted pop's frame (-1 none) */
+	double worst;                              /* the steered flight's worst changed-tile share */
+} sweep_result;
+
+/* the steered source s (json held) and its rest twin r, ticked together for warm + n frames; pops measured over the
+ * last n. A steered pop on frame f counts unless the rest flight pops on f or f + 1 (the pop is the shader's own). */
+static sweep_result sweep_pair(obs_source_t *s, obs_source_t *r, const char *json, int warm, int n, const char *dump)
+{
+	sweep_result res = {0, 0, 0, -1, 0};
+	frame ps = {0}, pr = {0}, held = {0}, held_prev = {0};
+	int pending = -1; /* a steered pop waiting for the rest flight's next frame */
 	for (int f = 0; f < warm + n; f++) {
-		if (json)
-			pad_in(s, json);
-		frame fr = step(s, f >= warm - 1, NULL);
-		if (f >= warm && prev.rgb) {
-			double share = (double)tiles_over(&prev, &fr, SWEEP_TILE) / (TILES * TILES);
-			if (share > *worst) {
-				*worst = share;
-				*at = f - warm;
-			}
-			if (share > SWEEP_SHARE) {
-				if (!flagged && dump) {
-					char nm[200];
-					snprintf(nm, sizeof(nm), "%s_before", dump);
-					write_ppm(&prev, nm);
-					write_ppm(&fr, dump);
-				}
-				flagged++;
-			}
+		pad_in(s, json);
+		pad_in(r, "{}");
+		wait_tick();
+		int keep = f >= warm - 1;
+		frame fs = render(s, keep), fr = render(r, keep);
+		int sp = 0, rp = 0;
+		if (f >= warm && ps.rgb && pr.rgb) {
+			double share = (double)tiles_over(&ps, &fs, SWEEP_TILE) / (TILES * TILES);
+			res.worst = share > res.worst ? share : res.worst;
+			sp = share > SWEEP_SHARE;
+			rp = sweep_pop(&pr, &fr);
+			res.steer_pops += sp;
+			res.rest_pops += rp;
 		}
-		frame_free(&prev);
-		prev = fr;
+		if (pending >= 0) { /* the frame after a steered pop: the rest flight popping now excuses it */
+			if (!rp) {
+				res.counted++;
+				if (res.first < 0) {
+					res.first = pending;
+					if (dump) {
+						char nm[200];
+						snprintf(nm, sizeof(nm), "%s_before", dump);
+						write_ppm(&held_prev, nm);
+						write_ppm(&held, dump);
+					}
+				}
+			}
+			pending = -1;
+			frame_free(&held);
+			frame_free(&held_prev);
+		}
+		if (sp && !rp) { /* keep the pair for the dump until the next frame decides */
+			pending = f - warm;
+			held_prev = ps;
+			held = (frame){fs.w, fs.h, NULL, 0};
+			if (fs.rgb) {
+				held.rgb = malloc((size_t)fs.w * fs.h * 3);
+				memcpy(held.rgb, fs.rgb, (size_t)fs.w * fs.h * 3);
+			}
+			ps.rgb = NULL;
+		}
+		frame_free(&ps);
+		frame_free(&pr);
+		ps = fs;
+		pr = fr;
 	}
-	frame_free(&prev);
-	return flagged;
+	if (pending >= 0) { /* a pop on the last frame: no next rest frame to excuse it */
+		res.counted++;
+		if (res.first < 0)
+			res.first = pending;
+	}
+	frame_free(&held);
+	frame_free(&held_prev);
+	frame_free(&ps);
+	frame_free(&pr);
+	return res;
 }
 
 static void case_pad_steer_sweep(void)
@@ -2943,41 +2985,39 @@ static void case_pad_steer_sweep(void)
 	static const char *EX[4] = {"{\"lx\":-1}", "{\"lx\":1}", "{\"lx\":-0.7071,\"ly\":0.7071}", "{\"lx\":0.7071,\"ly\":0.7071}"};
 	static const char *EN[4] = {"left", "right", "up_left", "up_right"};
 	double secs = getenv("OG_SWEEP_SECS") ? atof(getenv("OG_SWEEP_SECS")) : 30.0;
-	int n = (int)(secs * 60), bad = 0, badcal = 0;
+	int n = (int)(secs * 60), bad = 0;
 	char first[200] = "";
 	for (int pi = 0; pi < OG_NPLACES; pi++) {
 		const char *pl = place_id(pi);
 		if (getenv("OG_SWEEP_PLACE") && strcmp(getenv("OG_SWEEP_PLACE"), pl))
 			continue;
-		double worst;
-		int at;
-		obs_source_t *r = make_source("og_sweep_rest", pl, NULL);
-		int cal = sweep_run(r, NULL, 60, 600, &worst, &at, NULL);
-		obs_source_release(r);
-		printf("  %-13s rest %.2f%s", pl, worst, cal ? " (FLAGGED)" : "");
-		badcal += cal;
+		int rest_total = 0;
+		printf("  %-13s", pl);
 		for (int e = 0; e < 4; e++) {
 			char dump[100];
 			snprintf(dump, sizeof(dump), "sweep_%s_%s", pl, EN[e]);
-			obs_source_t *s = make_source("og_sweep", pl, NULL);
+			/* created together before the first tick: identical flights but for the stick */
+			obs_source_t *s = make_source("og_sweep", pl, NULL), *r = make_source("og_sweep_rest", pl, NULL);
 			/* 1.5 s for the stick's ease, then the hold */
-			int fl = sweep_run(s, EX[e], 90, n, &worst, &at, dump);
+			sweep_result res = sweep_pair(s, r, EX[e], 90, n, dump);
 			obs_source_release(s);
-			printf("  %s %.2f", EN[e], worst);
-			if (fl) {
-				printf(" (%d popped, first near frame %d)", fl, at);
+			obs_source_release(r);
+			rest_total += res.rest_pops;
+			printf("  %s %.2f (%d pops, %d of them the rest flight's too)", EN[e], res.worst, res.steer_pops,
+			       res.steer_pops - res.counted);
+			if (res.counted) {
+				printf(" COUNTED %d, first frame %d", res.counted, res.first);
 				if (!first[0])
-					snprintf(first, sizeof(first), "%s %s: %d frames over %.0f %% of tiles", pl, EN[e], fl, SWEEP_SHARE * 100);
-				bad += fl;
+					snprintf(first, sizeof(first), "%s %s: %d pops the rest flight does not have (frame %d)", pl, EN[e],
+						 res.counted, res.first);
+				bad += res.counted;
 			}
 		}
-		printf("\n");
+		printf("  | rest pops %d\n", rest_total);
 	}
-	printf("  (share = the worst frame's tiles changed by > %.2f; a pop is > %.2f)\n", SWEEP_TILE, SWEEP_SHARE);
-	if (badcal)
-		FAILF(c, "calibration: %d frames of the rest flight already over the threshold (SWEEP_TILE is too tight)", badcal);
+	printf("  (share = the worst steered frame's tiles changed by > %.2f; a pop is > %.2f)\n", SWEEP_TILE, SWEEP_SHARE);
 	if (bad)
-		FAILF(c, "%d popped frames; first: %s", bad, first);
+		FAILF(c, "%d steered pops the rest flight does not have; first: %s", bad, first);
 	printf("PASS %s\n", c);
 out:
 	return;
