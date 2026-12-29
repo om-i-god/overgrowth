@@ -7,7 +7,7 @@
  * Prints `PASS <case>` or `FAIL <case>: why` per case and exits non-zero on any FAIL. Every source runs
  * with OG_FIXED_DT=0.0166667 (one fixed step per OBS tick; `drift` uses 0.1) and OG_SEED=1 (a reproducible
  * Journey). The harness waits for each OBS tick before it draws, so consecutive frames are consecutive steps.
- * OG_NO_BUDGET=1 skips `budget` (FAIL when a place's Draw is over 7.5 ms at 480x270; not in ctest's `host`). `compile`, `parity`, `looks`, `sweep`
+ * OG_NO_BUDGET=1 skips `budget` (FAIL when a place's Draw is over DRAW_BUDGET_MS at 480x270; not in ctest's `host`). `compile`, `parity`, `looks`, `sweep`
  * and `steady` run only when named. Snaps (.ppm) go to <out_dir> (tools/contact.sh tiles the places). */
 #include <obs.h>
 #include <obs-module.h>

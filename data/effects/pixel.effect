@@ -216,6 +216,8 @@ float creek(inout Ctx G,float z){float k=floor(z/90.);int ki=int(k);float zc=(k+
  return step(hh(ki,78),G.Pm4.z)*(1.-smoothstep(.8,1.7,abs(z-zc)));}
 float ledge(float z){float u=z/7.,k=floor(u),f=u-k,c=md(k,6.);return c<4.5?(c+smoothstep(.9,.97,f))*.26:1.3*(1.-smoothstep(0.,1.,f));}
 float fallsZ(float z,out float side){float k=floor(z/110.);side=hh(int(k),55)<.5?-1.:1.;return (k+.5)*110.;}
+// NOTE: treeTop() bounds how far this moves with x over 2.25 (term by term). Any x-dependent term added here
+// must be added to treeTop(), or trees vanish.
 float terr(inout Ctx G,float x,float z,out float wat){
  float pc=pathX(z),dx=abs(x-pc),b=Gz(z)*G.Pm3.w+(G.Pm9.z>0.?ledge(z)*G.Pm9.z:0.);
  float rw=G.Pm3.y,bh=G.Pm3.z;
@@ -556,7 +558,7 @@ bool trees(inout Ctx G,float wx,float wy,float zw,int zi,float px,float cmx){
   float r=rk(s,2)*tot;float a2=tw4.x+tw4.y+tw4.z,a3=a2+tw4.w;int sp=r<tw4.x?0:r<tw4.x+tw4.y?1:r<a2?2:r<a3?3:r<a3+t7x?4:5;
   float wa=0.;float gy=terr(G,cx,zw,wa);
   if(wa>.5&&sp!=3)continue;
-  float ly=wy-gy;if(ly<-.1||ly>8.)continue;
+  float ly=wy-gy;if(ly<-.1||ly>8.)continue; // march() skips trees() via treeTop(), built on this 8 (keep in step)
   float sc=.75+.55*rk(s,3);
   float side=sign(pc-cx);
   Cr k=treeHead(G,sp,lx,ly,sc,s);
@@ -861,7 +863,8 @@ bool grass(inout Ctx G,float wx,float wy,float ly,float zw,int zi,int lv,float p
 // perf: trees() draws only where a candidate's ly = wy - terr(cx) is <= 8, with |cx - wx| <= 2.25. Over that
 // span terr() moves by at most 1.36|bh| (bank + slope) + .22 (noise) + .3 (path dip) + the sea and falls terms
 // (each term's own range; max with the water line moves no more), so a step whose own ly (at wx) is above
-// treeTop() cannot reach a tree: march() skips the call (the same picture).
+// treeTop() cannot reach a tree: march() skips the call (the same picture). Exact for terr()'s current terms
+// with .01 slack: any x-dependent term added to terr() must be added here, or trees vanish.
 float treeTop(inout Ctx G){return 8.53+1.36*abs(G.Pm3.z)+(G.Pm9.x>0.?2.8*G.Pm9.x:0.)+(G.Pm9.y>0.?3.4*G.Pm9.y:0.);}
 int objectsPre(inout Ctx G,float wx,float wy,float ly,float zw,int zi,int lv,float px,float dz,float4 cm,float wat){
  if(ly<1.5&&wat<.5){
