@@ -2833,19 +2833,21 @@ out:
 	return;
 }
 
-/* pad_clamp: steer held full down + left for 5 s in flight on old_growth, mushroom, dunes, gully and redwood: the
- * camera (og_state cam_y) never goes under the ground bound at its x (og_pad_floor - clearance), and once the
- * stick is fully in (after 1 s) never under og_pad_floor (the bound + clearance), and it does get down to it
- * (within 0.05 u) */
+/* pad_clamp: steer held for 5 s in flight on old_growth, mushroom, dunes, gully and redwood, full down and then full
+ * down-left (the radial dead zone puts a held corner on the unit circle: ~0.71 down, 0.71 left): the camera
+ * (og_state cam_y) never goes under the ground bound at its x (og_pad_floor - clearance), and once the stick is fully
+ * in (after 1 s) never under og_pad_floor (the bound + clearance); full down does get down to it (within 0.05 u) */
 static void case_pad_clamp(void)
 {
 	const char *c = "pad_clamp";
 	static const char *PL[5] = {"old_growth", "mushroom", "dunes", "gully", "redwood"};
-	for (int pi = 0; pi < 5; pi++) {
+	static const char *IN[2] = {"{\"ly\":-1}", "{\"lx\":-1,\"ly\":-1}"};
+	for (int pk = 0; pk < 10; pk++) {
+		int pi = pk / 2, down_only = !(pk % 2);
 		obs_source_t *s = make_source("og_padc", PL[pi], NULL);
 		double worst = 1e9, closest = 1e9;
 		for (int n = 1; n <= 300; n++) {
-			pad_in(s, "{\"lx\":-1,\"ly\":-1}");
+			pad_in(s, IN[pk % 2]);
 			wait_tick();
 			calldata_t cd = {0};
 			proc_handler_call(obs_source_get_proc_handler(s), "og_state", &cd);
@@ -2860,11 +2862,12 @@ static void case_pad_clamp(void)
 				closest = m < closest ? m : closest;
 			}
 		}
-		printf("  %-10s camera over the floor: least %.4f u (after 1 s closest %.4f u)\n", PL[pi], worst, closest);
+		printf("  %-10s %-9s camera over the floor: least %.4f u (after 1 s closest %.4f u)\n", PL[pi],
+		       down_only ? "down" : "down-left", worst, closest);
 		obs_source_release(s);
 		if (!(worst >= -1e-3))
-			FAILF(c, "%s: the camera went %.4f u under the floor", PL[pi], -worst);
-		if (!(closest <= 0.05))
+			FAILF(c, "%s %s: the camera went %.4f u under the floor", PL[pi], down_only ? "down" : "down-left", -worst);
+		if (down_only && !(closest <= 0.05))
 			FAILF(c, "%s: steer down never got the camera to the floor (closest %.4f u)", PL[pi], closest);
 	}
 	printf("PASS %s\n", c);

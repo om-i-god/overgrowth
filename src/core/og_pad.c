@@ -8,16 +8,27 @@
 
 static float clampf(float x, float lo, float hi) { return x >= lo ? (x <= hi ? x : hi) : lo; } /* NaN -> lo */
 
-/* a stick axis: -1..1, the dead zone rescaled away (NaN -> 0) */
-static float stick(float v, float dead)
+/* a trigger: 0..1, the dead zone rescaled away (NaN -> 0) */
+static float trigger(float v)
 {
-	if (!(v == v))
-		return 0.0f;
-	v = clampf(v, -1.0f, 1.0f);
-	float a = fabsf(v);
-	if (a <= dead)
-		return 0.0f;
-	return copysignf((a - dead) / (1.0f - dead), v);
+	v = clampf(v, 0.0f, 1.0f);
+	return v <= OG_PAD_TRIG_DEAD ? 0.0f : (v - OG_PAD_TRIG_DEAD) / (1.0f - OG_PAD_TRIG_DEAD);
+}
+
+/* a stick: each axis clamped to -1..1 (NaN -> 0), then one radial dead zone on the magnitude (capped at 1), rescaled
+ * linearly so OG_PAD_DEAD -> 0 and 1 -> 1, the direction kept */
+static void stick(float x, float y, float *ox, float *oy)
+{
+	x = x == x ? clampf(x, -1.0f, 1.0f) : 0.0f;
+	y = y == y ? clampf(y, -1.0f, 1.0f) : 0.0f;
+	float m = sqrtf(x * x + y * y);
+	*ox = *oy = 0.0f;
+	if (m <= OG_PAD_DEAD)
+		return;
+	float r = m > 1.0f ? 1.0f : m;
+	float s = (r - OG_PAD_DEAD) / (1.0f - OG_PAD_DEAD) / m;
+	*ox = x * s;
+	*oy = y * s;
 }
 
 void og_pad_init(og_pad *p)
@@ -30,12 +41,11 @@ void og_pad_set(og_pad *p, const og_pad_in *in)
 {
 	if (!in)
 		return;
-	float v[OG_PAD_NCH] = {stick(in->lx, OG_PAD_DEAD),
-			       stick(in->ly, OG_PAD_DEAD),
-			       stick(in->rx, OG_PAD_DEAD),
-			       stick(in->ry, OG_PAD_DEAD),
-			       stick(clampf(in->surge, 0.0f, 1.0f), OG_PAD_TRIG_DEAD),
-			       stick(clampf(in->mist, 0.0f, 1.0f), OG_PAD_TRIG_DEAD)};
+	float v[OG_PAD_NCH];
+	stick(in->lx, in->ly, &v[0], &v[1]);
+	stick(in->rx, in->ry, &v[2], &v[3]);
+	v[4] = trigger(in->surge);
+	v[5] = trigger(in->mist);
 	for (int i = 0; i < OG_PAD_NCH; i++) {
 		p->in[i] = v[i];
 		if (v[i] == 0.0f)

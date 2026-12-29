@@ -1,5 +1,5 @@
 /* og_padlogic tests (no SDL, no OBS): the button table, the SELECT + START chord, the pad_owner hand-off, all-rest on
- * a disconnect or a target change, and the stick / trigger dead zones. */
+ * a disconnect or a target change, and the raw axis clamp (og_pad owns the dead zone). */
 #include "check.h"
 #include "core/og_padlogic.h"
 #include <math.h>
@@ -118,36 +118,25 @@ static void disconnect_rests(void)
 	printf("disconnect_rests: done\n");
 }
 
-static void axis_deadzone(void)
+/* the reader sends raw axes (og_pad owns the dead zone): clamped, rounded to 1/1000, never zeroed */
+static void axis_clamp(void)
 {
-	float x, y;
-	og_padlogic_stick(0.11f, 0, &x, &y);
-	CHECK(x == 0 && y == 0, "inside the stick dead zone: 0 (%g, %g)", x, y);
-	og_padlogic_stick(0.08f, 0.08f, &x, &y); /* radius 0.113 */
-	CHECK(x == 0 && y == 0, "radial: (0.08, 0.08) is inside (%g, %g)", x, y);
-	og_padlogic_stick(0.1f, -0.1f, &x, &y); /* radius 0.141 */
-	CHECK(x > 0 && y < 0, "radial: (0.1, -0.1) is outside (%g, %g)", x, y);
-	og_padlogic_stick(OG_PADLOGIC_STICK_DEAD + 1e-4f, 0, &x, &y);
-	CHECK(x >= 0 && x < 0.01f, "the edge of the dead zone rescales to ~0 (%g)", x);
-	og_padlogic_stick(1, 0, &x, &y);
-	CHECK(fabsf(x - 1) < 1e-5f && y == 0, "full right: 1 (%g)", x);
-	og_padlogic_stick(-1, -1, &x, &y);
-	CHECK(fabsf(x * x + y * y - 1) < 1e-4f, "a corner is clamped to the unit circle (%g, %g)", x, y);
-	og_padlogic_stick(NAN, 0.5f, &x, &y);
-	CHECK(x == 0 && y == 0, "NaN is centre");
-	CHECK(og_padlogic_trigger(0.04f) == 0, "inside the trigger dead zone: 0");
-	CHECK(og_padlogic_trigger(1) == 1.0f, "full trigger: 1");
-	CHECK(og_padlogic_trigger(2) == 1.0f && og_padlogic_trigger(-1) == 0 && og_padlogic_trigger(NAN) == 0,
-	      "triggers clamp to 0..1");
-	float t = og_padlogic_trigger(0.525f);
-	CHECK(fabsf(t - 0.5f) < 1e-4f, "half way past the dead zone: 0.5 (%g)", t);
-	og_pad_in in = og_padlogic_input(0.1f, 0, 0, 0.05f, 0.03f, 0.049f);
-	CHECK(og_padlogic_rest(&in), "jitter at rest is exactly rest");
+	og_pad_in in = og_padlogic_input(0.11f, -0.05f, 0.02f, -0.11f, 0.03f, 0.049f);
+	CHECK(in.lx == 0.11f && in.ly == -0.05f && in.rx == 0.02f && in.ry == -0.11f && in.mist == 0.03f &&
+		  in.surge == 0.049f,
+	      "small values pass through raw (%g %g %g %g mist %g surge %g)", in.lx, in.ly, in.rx, in.ry, in.mist, in.surge);
+	in = og_padlogic_input(1.5f, -2, 1, -1, 2, -1);
+	CHECK(in.lx == 1 && in.ly == -1 && in.rx == 1 && in.ry == -1, "sticks clamp to -1..1");
+	CHECK(in.mist == 1 && in.surge == 0, "triggers clamp to 0..1 (mist %g surge %g)", in.mist, in.surge);
+	in = og_padlogic_input(NAN, INFINITY, 0, 0, NAN, 0.5f);
+	CHECK(in.lx == 0 && in.ly == 0 && in.mist == 0 && in.surge == 0.5f, "non-finite reads 0");
 	in = og_padlogic_input(0, 1, -1, 0, 1, 0);
 	CHECK(in.ly == 1 && in.rx == -1 && in.surge == 0 && in.mist == 1, "L2 = mist, R2 = surge, axes kept");
-	in = og_padlogic_input(0.123456f, 0.9f, 0, 0, 0, 0);
-	CHECK(fabsf(in.lx * 1000 - roundf(in.lx * 1000)) < 1e-3f, "values round to 1/1000 (%g)", in.lx);
-	printf("axis_deadzone: done\n");
+	in = og_padlogic_input(0.123456f, -0.0004f, 0, 0, 0, 0);
+	CHECK(in.lx == 0.123f && in.ly == 0 && !signbit(in.ly), "values round to 1/1000, no -0 (%g %g)", in.lx, in.ly);
+	in = og_padlogic_input(0, 0, 0, 0, 0, 0);
+	CHECK(og_padlogic_rest(&in), "zero is rest");
+	printf("axis_clamp: done\n");
 }
 
 int main(void)
@@ -156,7 +145,7 @@ int main(void)
 	mapping_table();
 	owner_yields();
 	disconnect_rests();
-	axis_deadzone();
+	axis_clamp();
 	if (fails) {
 		printf("%d failure(s)\n", fails);
 		return 1;

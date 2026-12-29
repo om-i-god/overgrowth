@@ -46,44 +46,19 @@ const char *og_padlogic_up(og_padlogic_chord *c, int btn)
 	return tap ? og_padlogic_cue(btn) : NULL;
 }
 
-void og_padlogic_stick(float x, float y, float *ox, float *oy)
+/* clamp to lo..hi (NaN -> 0), rounded to 1/1000, no -0 */
+static float raw(float v, float lo, float hi)
 {
-	*ox = *oy = 0.0f;
-	if (!isfinite(x) || !isfinite(y))
-		return;
-	float m = sqrtf(x * x + y * y);
-	if (m <= OG_PADLOGIC_STICK_DEAD)
-		return;
-	float r = m > 1.0f ? 1.0f : m;
-	float s = (r - OG_PADLOGIC_STICK_DEAD) / (1.0f - OG_PADLOGIC_STICK_DEAD) / m;
-	*ox = x * s;
-	*oy = y * s;
-}
-
-float og_padlogic_trigger(float t)
-{
-	if (!isfinite(t) || t <= OG_PADLOGIC_TRIG_DEAD)
+	if (!isfinite(v))
 		return 0.0f;
-	if (t >= 1.0f)
-		return 1.0f;
-	return (t - OG_PADLOGIC_TRIG_DEAD) / (1.0f - OG_PADLOGIC_TRIG_DEAD);
-}
-
-static float q1000(float v)
-{
+	v = v < lo ? lo : v > hi ? hi : v;
 	float q = roundf(v * 1000.0f) / 1000.0f;
-	return q == 0.0f ? 0.0f : q; /* no -0 */
+	return q == 0.0f ? 0.0f : q;
 }
 
 og_pad_in og_padlogic_input(float lx, float ly, float rx, float ry, float l2, float r2)
 {
-	og_pad_in in;
-	og_padlogic_stick(lx, ly, &in.lx, &in.ly);
-	og_padlogic_stick(rx, ry, &in.rx, &in.ry);
-	in.surge = og_padlogic_trigger(r2);
-	in.mist = og_padlogic_trigger(l2);
-	in.lx = q1000(in.lx), in.ly = q1000(in.ly), in.rx = q1000(in.rx), in.ry = q1000(in.ry);
-	in.surge = q1000(in.surge), in.mist = q1000(in.mist);
+	og_pad_in in = {raw(lx, -1, 1), raw(ly, -1, 1), raw(rx, -1, 1), raw(ry, -1, 1), raw(r2, 0, 1), raw(l2, 0, 1)};
 	return in;
 }
 

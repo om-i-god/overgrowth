@@ -141,8 +141,9 @@ controller reader both use them, and a script can call them too:
 - `void og_pad(in string json)`: the raw stick and trigger values as
   `{"lx":0,"ly":0,"rx":0,"ry":0,"surge":0,"mist":0}`. Sticks run from -1 to 1, with up and right positive
   (`lx`/`ly` steer, `rx` looks, `ry` bends the speed). Triggers run from 0 to 1 (`surge` is R2, `mist` is L2).
-  A missing key reads as 0, and `{}` puts everything at rest. Send it whenever the input changes, or every
-  frame.
+  A missing key reads as 0, and `{}` puts everything at rest. Send the raw values: Overgrowth applies the dead
+  zone itself (0.12 on each stick's distance from centre, 0.05 on the triggers). Send it whenever the input
+  changes, or every frame.
 - `void og_cue(in string what)`: one press. `what` is one of `place_next`, `place_prev`, `place_random`,
   `season_next`, `season_prev`, `weather_next`, `weather_prev`, `time_next`, `flash`, `hold`, `bloom`,
   `home`, `journey` or `keep_speed`.

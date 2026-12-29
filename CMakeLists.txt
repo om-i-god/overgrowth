@@ -131,7 +131,7 @@ option(OVERGROWTH_GAMEPAD "Game controller reader (static SDL3 + obs-frontend-ap
 set(OG_SDL_OK OFF)
 if(OVERGROWTH_GAMEPAD)
   # an explicit -DSDL3_DIR wins over the search path
-  find_package(SDL3 CONFIG COMPONENTS SDL3-static PATHS "${CMAKE_SOURCE_DIR}/deps/sdl3" NO_DEFAULT_PATH)
+  find_package(SDL3 CONFIG QUIET COMPONENTS SDL3-static PATHS "${CMAKE_SOURCE_DIR}/deps/sdl3" NO_DEFAULT_PATH)
   if(SDL3_FOUND AND TARGET SDL3::SDL3-static)
     set(OG_SDL_OK ON)
   else()

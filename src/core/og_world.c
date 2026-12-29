@@ -400,8 +400,10 @@ og_cam og_camera(const og_wstate *s, const float pa[][4], const float pb[][4])
 		double fl = og_pad_floor(s, c.x, z, pa, pb), y0 = y + eye;
 		/* the floor is a bound: the reference's own camera can sit under it (it never meets the ground). So
 		 * when it does, the floor rises from the camera's height to the bound with the steer down / sideways
-		 * (w), and the pad never steps the camera at its first touch; full steer meets the bound. */
-		double w = fmax(fabs(sx), sy < 0 ? -sy : 0), fe = fl > y0 ? y0 + (fl - y0) * w : fl;
+		 * (w), and the pad never steps the camera at its first touch; full steer meets the bound. w is the
+		 * stick's reach sideways / down (og_pad's radial dead zone puts a held corner on the unit circle, so a full
+		 * corner is full steer too). */
+		double sd = sy < 0 ? -sy : 0, w = fmin(1.0, sqrt(sx * sx + sd * sd)), fe = fl > y0 ? y0 + (fl - y0) * w : fl;
 		double cy = sy >= 0 ? y0 + sy * OG_PAD_STEER_UP : y0 + ((fl < y0 ? fl : y0) - y0) * -sy;
 		c.y = (float)(cy > fe ? cy : fe);
 		c.yaw = (float)(yaw + clampd(pd->look, -1, 1) * OG_PAD_LOOK);

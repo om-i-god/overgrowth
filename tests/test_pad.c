@@ -182,8 +182,9 @@ static void pad_home(void)
 	og_pad_step(&p, DT, &o);
 	og_pad_set(&p, &all);
 	run(&p, 1.0f, &o);
-	CHECK(o.steer_x > 0.9f && o.surge > 0.8f, "released and pressed again did not act (steer %.3f surge %.3f)",
-	      o.steer_x, o.surge);
+	/* the held diagonal (1, -1) is on the unit circle (radial dead zone): steer magnitude ~1 */
+	CHECK(hypotf(o.steer_x, o.steer_y) > 0.9f && o.surge > 0.8f,
+	      "released and pressed again did not act (steer %.3f %.3f surge %.3f)", o.steer_x, o.steer_y, o.surge);
 }
 
 static void pad_step_bound(void)
@@ -221,8 +222,50 @@ static void pad_step_bound(void)
 	printf("pad_step_bound: worst per-step change of speed_mul x (1 + 1.5 surge) %.4f (bound 0.05)\n", worst);
 }
 
+/* the one dead zone (og_pad owns it; readers send raw): radial per stick, 0.12 on the magnitude, rescaled linearly
+ * (0.12 -> 0, 1 -> 1) with the direction kept; triggers 0.05, rescaled */
+static void pad_radial_deadzone(void)
+{
+	og_pad p;
+	for (int k = 0; k < 24; k++) { /* magnitude 0.11 at any angle: rest */
+		float a = (float)k * 6.2831853f / 24.0f;
+		og_pad_in in = {0.11f * cosf(a), 0.11f * sinf(a), 0.11f * cosf(a), 0.11f * sinf(a), 0, 0};
+		og_pad_init(&p);
+		og_pad_set(&p, &in);
+		CHECK(p.in[0] == 0 && p.in[1] == 0 && p.in[2] == 0 && p.in[3] == 0,
+		      "magnitude 0.11 at %.0f deg is rest (%g %g %g %g)", a * 57.29578f, p.in[0], p.in[1], p.in[2], p.in[3]);
+	}
+	/* a 0.25 diagonal at 30 deg: both components non-zero, same direction */
+	float c = 0.25f * cosf(0.5235988f), s = 0.25f * sinf(0.5235988f); /* (0.2165, 0.125) */
+	og_pad_in in = {c, s, -c, -s, 0, 0};
+	og_pad_init(&p);
+	og_pad_set(&p, &in);
+	float m = (0.25f - OG_PAD_DEAD) / (1.0f - OG_PAD_DEAD);
+	CHECK(p.in[0] > 0 && p.in[1] > 0 && p.in[2] < 0 && p.in[3] < 0, "30 deg diagonal keeps both components (%g %g %g %g)",
+	      p.in[0], p.in[1], p.in[2], p.in[3]);
+	CHECK(fabsf(atan2f(p.in[1], p.in[0]) - 0.5235988f) < 1e-4f, "direction kept (%g rad)", atan2f(p.in[1], p.in[0]));
+	CHECK(fabsf(hypotf(p.in[0], p.in[1]) - m) < 1e-4f, "magnitude rescaled linearly (%g, want %g)",
+	      hypotf(p.in[0], p.in[1]), m);
+	/* the edge and full scale */
+	og_pad_in edge = {OG_PAD_DEAD + 1e-4f, 0, 0, 0, 0, 0}, full = {0, -1, 1, 1, 0, 0};
+	og_pad_init(&p);
+	og_pad_set(&p, &edge);
+	CHECK(p.in[0] > 0 && p.in[0] < 1e-3f, "just past the edge is ~0 (%g)", p.in[0]);
+	og_pad_set(&p, &full);
+	CHECK(fabsf(p.in[1] + 1) < 1e-6f, "full down is -1 (%g)", p.in[1]);
+	CHECK(fabsf(hypotf(p.in[2], p.in[3]) - 1) < 1e-5f && fabsf(p.in[2] - p.in[3]) < 1e-6f,
+	      "a corner clamps to the unit circle, direction kept (%g %g)", p.in[2], p.in[3]);
+	/* triggers: 0.05, rescaled */
+	og_pad_in tr = {0, 0, 0, 0, 0.049f, 0.525f};
+	og_pad_set(&p, &tr);
+	CHECK(p.in[4] == 0, "surge under 0.05 is rest (%g)", p.in[4]);
+	CHECK(fabsf(p.in[5] - 0.5f) < 1e-4f, "mist half way past the dead zone is 0.5 (%g)", p.in[5]);
+	printf("pad_radial_deadzone: done\n");
+}
+
 int main(void)
 {
+	pad_radial_deadzone();
 	pad_follow_and_home();
 	pad_empty_rests();
 	pad_speed_bounds();

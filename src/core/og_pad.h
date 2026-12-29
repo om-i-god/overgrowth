@@ -3,8 +3,11 @@
  *
  * Input convention (the procs' JSON and Task 2's reader agree on it): sticks are -1..1 with up and right
  * positive (lx/ly = left stick: steer; rx = right stick sideways: look; ry = right stick up/down: speed bend);
- * surge (R2) and mist (L2) are 0..1. Out of range values clamp, NaN reads as 0, a small dead zone keeps a
- * resting stick at exactly 0, so at rest every output is exactly 0 (speed_mul exactly 1).
+ * surge (R2) and mist (L2) are 0..1. Inputs are RAW: og_pad owns the only dead zone, so every reader (the plugin's
+ * own, Recur's, a script) sends raw axes and applies none. Out of range values clamp, NaN reads as 0. Each stick has
+ * one radial dead zone (OG_PAD_DEAD on its magnitude, rescaled linearly so the edge is 0 and full scale 1, the
+ * direction kept); triggers have OG_PAD_TRIG_DEAD, rescaled. A resting stick is exactly 0, so at rest every output is
+ * exactly 0 (speed_mul exactly 1).
  *
  * Easing (docs/superpowers/specs/2026-12-29-overgrowth-controller-v02.md):
  *   sticks: two cascaded one-poles, OG_PAD_FOLLOW_* (per axis) off centre, OG_PAD_HOME_TAU on the way home;
@@ -30,8 +33,8 @@ typedef struct {
 	float flash;            /* 0..1: light hit (the kick lift) */
 } og_pad_out;
 
-#define OG_PAD_DEAD 0.08f        /* stick dead zone (rescaled outside it) */
-#define OG_PAD_TRIG_DEAD 0.04f   /* trigger dead zone */
+#define OG_PAD_DEAD 0.12f        /* stick dead zone: radial, on the magnitude (rescaled outside it) */
+#define OG_PAD_TRIG_DEAD 0.05f   /* trigger dead zone (rescaled outside it) */
 /* stick follow off centre, per axis, per pole (two poles: 90 % at ~3.9 tau). Each is the fastest that passes the host's
  * pad_jump (JUMP_SHARE): a fast pan or rise moves small sky features (sun-glow dither, birds) across a tile in 1-2
  * frames. OG_PAD_T90_* is the time to 90 % the unit test checks (whole 1/60 s frames). */

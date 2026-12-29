@@ -1,12 +1,10 @@
-/* og_padlogic — the own gamepad reader's pure logic (plain C, no SDL, no OBS): stick and trigger dead zones, the
+/* og_padlogic — the own gamepad reader's pure logic (plain C, no SDL, no OBS): raw axes into og_pad input, the
  * button table (docs/superpowers/specs/2026-12-29-overgrowth-controller-v02.md), the SELECT + START chord, the
  * pad_owner hand-off, and which source hears which stick payload (a source that is let go of hears all-rest).
- * og_gamepad.c feeds it SDL's events and does what it answers. */
+ * og_gamepad.c feeds it SDL's events and does what it answers. It applies no dead zone: og_pad owns the only one,
+ * so the reader sends raw axes (clamped). */
 #pragma once
 #include "core/og_pad.h"
-
-#define OG_PADLOGIC_STICK_DEAD 0.12f /* radial, per stick (Recur's RC_PAD_DEADZONE), rescaled to 0..1 outside it */
-#define OG_PADLOGIC_TRIG_DEAD 0.05f  /* triggers, rescaled to 0..1 outside it */
 
 /* buttons by position (an SN30 Pro's labels in the comments) */
 enum {
@@ -41,13 +39,9 @@ const char *og_padlogic_down(og_padlogic_chord *c, int btn);
 /* a release: the cue to send now (SELECT / START alone; NULL otherwise and after a chord) */
 const char *og_padlogic_up(og_padlogic_chord *c, int btn);
 
-/* a stick (x, y in -1..1, up and right positive): a radial dead zone, rescaled so the edge of it is 0;
- * non-finite input is centre */
-void og_padlogic_stick(float x, float y, float *ox, float *oy);
-/* a trigger 0..1 past its dead zone, rescaled; non-finite is 0 */
-float og_padlogic_trigger(float t);
-/* the og_pad input for raw axes (sticks up / right positive, triggers 0..1), dead zones applied and every value
- * rounded to 1/1000, so a resting stick's jitter is not a change */
+/* the og_pad input for raw axes (sticks up / right positive, triggers 0..1): sticks clamped to -1..1, triggers to
+ * 0..1, NaN 0, every value rounded to 1/1000 (a payload changes only when a value moves by a visible amount); no
+ * dead zone (og_pad applies it) */
 og_pad_in og_padlogic_input(float lx, float ly, float rx, float ry, float l2, float r2);
 
 /* pad_owner: whether the reader may hold the pad. found = the global proc exists; answer = its name (NULL ok).

@@ -21,7 +21,7 @@ void og_gamepad_unload(void) {}
 
 #define OG_GP_PAD_MS 8      /* ~120 Hz while a pad is open */
 #define OG_GP_IDLE_MS 500   /* otherwise SDL's hotplug check and the pad_owner check, 2 Hz */
-#define OG_GP_LOOK_MS 250   /* the target is looked up again this often while a pad is open (and on every press) */
+#define OG_GP_LOOK_MS 250   /* the target is looked up this often while a pad is open (and on every press) */
 
 /* the reader thread's state (only that thread touches it) */
 typedef struct {
@@ -31,7 +31,6 @@ typedef struct {
 	og_padlogic_route route;       /* the source the stick payloads go to and what it last heard */
 	char target[OG_PADLOGIC_UUID]; /* the target last looked up ("" = none on air) */
 	uint64_t look_ms;              /* when it was */
-	og_pad_in prev;                /* the last input read from the pad */
 	char owner[64];                /* the last owner logged ("" = free) */
 } og_reader;
 
@@ -39,6 +38,7 @@ typedef struct {
 static pthread_t g_thread;
 static bool g_running;
 static os_event_t *g_stop;
+static bool g_hooked; /* og_gamepad_event is on the frontend's list (removed in its own EXIT, else at unload) */
 
 static uint64_t now_ms(void)
 {
@@ -183,7 +183,6 @@ static void pad_close(og_reader *r)
 	r->pad = NULL;
 	r->id = 0;
 	memset(&r->chord, 0, sizeof(r->chord));
-	memset(&r->prev, 0, sizeof(r->prev));
 }
 
 static void pad_open(og_reader *r, SDL_JoystickID id)
@@ -199,7 +198,6 @@ static void pad_open(og_reader *r, SDL_JoystickID id)
 	r->pad = g;
 	r->id = id;
 	memset(&r->chord, 0, sizeof(r->chord));
-	memset(&r->prev, 0, sizeof(r->prev));
 	r->look_ms = 0;
 	const char *n = SDL_GetGamepadName(g);
 	blog(LOG_INFO, "[overgrowth] controller connected: %s", n ? n : "?");
@@ -257,11 +255,9 @@ static void pump(og_reader *r, uint64_t now)
 	og_pad_in in = og_padlogic_input(axis(g, SDL_GAMEPAD_AXIS_LEFTX), -axis(g, SDL_GAMEPAD_AXIS_LEFTY),
 					 axis(g, SDL_GAMEPAD_AXIS_RIGHTX), -axis(g, SDL_GAMEPAD_AXIS_RIGHTY),
 					 axis(g, SDL_GAMEPAD_AXIS_LEFT_TRIGGER), axis(g, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER));
-	bool changed = memcmp(&in, &r->prev, sizeof(in)) != 0;
-	r->prev = in;
-	/* the target on every change and every 250 ms (a scene change lets the old source go even while the sticks
-	 * are still) */
-	if (changed || now - r->look_ms >= OG_GP_LOOK_MS) {
+	/* the target every 250 ms (and on every press): a scene change lets the old source go within 250 ms, and the
+	 * scene / sources locks are not taken at the pump rate */
+	if (now - r->look_ms >= OG_GP_LOOK_MS) {
 		look_up_target(r->target);
 		r->look_ms = now;
 	}
@@ -327,8 +323,11 @@ void og_gamepad_start(void)
 {
 	if (g_running)
 		return;
-	if (os_event_init(&g_stop, OS_EVENT_TYPE_MANUAL) != 0)
+	if (os_event_init(&g_stop, OS_EVENT_TYPE_MANUAL) != 0) {
+		blog(LOG_WARNING, "[overgrowth] game controller off: could not create its stop event");
+		g_stop = NULL;
 		return;
+	}
 	if (pthread_create(&g_thread, NULL, og_gamepad_thread, NULL) != 0) {
 		blog(LOG_WARNING, "[overgrowth] game controller off: could not start its thread");
 		os_event_destroy(g_stop);
@@ -352,21 +351,34 @@ void og_gamepad_stop(void)
 static void og_gamepad_event(enum obs_frontend_event event, void *data)
 {
 	(void)data;
-	if (event == OBS_FRONTEND_EVENT_FINISHED_LOADING)
+	if (event == OBS_FRONTEND_EVENT_FINISHED_LOADING) {
 		og_gamepad_start();
-	else if (event == OBS_FRONTEND_EVENT_EXIT)
-		og_gamepad_stop(); /* before the scenes and sources go */
+	} else if (event == OBS_FRONTEND_EVENT_SCRIPTING_SHUTDOWN) {
+		/* OBS 33's close fires this before ClearSceneData (EXIT comes after it): the source still exists to hear
+		 * all-rest */
+		og_gamepad_stop();
+	} else if (event == OBS_FRONTEND_EVENT_EXIT) {
+		og_gamepad_stop(); /* fallback (already stopped on a normal close) */
+		/* while the frontend still has its callbacks (it clears them before modules unload; reverse iteration makes
+		 * removing the running callback safe, as Recur does) */
+		obs_frontend_remove_event_callback(og_gamepad_event, NULL);
+		g_hooked = false;
+	}
 }
 
 void og_gamepad_load(void)
 {
 	obs_frontend_add_event_callback(og_gamepad_event, NULL);
+	g_hooked = true;
 }
 
 void og_gamepad_unload(void)
 {
-	obs_frontend_remove_event_callback(og_gamepad_event, NULL);
-	og_gamepad_stop();
+	if (g_hooked) { /* no EXIT came (e.g. a headless host): unhook here */
+		obs_frontend_remove_event_callback(og_gamepad_event, NULL);
+		g_hooked = false;
+	}
+	og_gamepad_stop(); /* fallback; never calls into the frontend */
 }
 
 #endif
