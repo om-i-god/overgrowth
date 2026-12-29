@@ -110,7 +110,7 @@ Reuse Recur's `rc_audio` and `rc_flow` (springs with momentum, never more than 0
 - **D3D11 on Windows:** builds and releases via a `v*` tag, CI attaching `*-windows-x64.zip` and `install.ps1`, the same as their other OBS plugins. Follow Recur's lessons: set every uniform on every draw; watch for HLSL-reserved names; derivatives inside branches are risky on D3D11.
 - **Mac RAM is 8 GB:** at most 3 parallel builders, `-j2`.
 - **Repo:** `~/dev/overgrowth`, GitHub `om-i-god/overgrowth`. Public, so Windows CI is free, as with Recur.
-- **Schedule:** a usable build by **2027-01-08**, leaving a week to tune it on a projector before the 15th.
+- **Schedule:** a usable build a week before the show, leaving time to tune it on a projector.
 
 ## Timing note
 
