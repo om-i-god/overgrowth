@@ -58,7 +58,7 @@ instrument rather than a screensaver for the songs and sets that have no other v
 | START | Auto-cycle on / off |
 | L3 / R3 click | **Keep**: that stick's bend becomes the setting (steer offset / Speed) |
 
-Face buttons by position, named as on an SN30 Pro (as Recur's README does). SELECT and START act on
+Face buttons by position, named with the usual letters of a standard gamepad. SELECT and START act on
 release; pressed together they are the hand-off chord (with Recur) and do nothing alone (without).
 
 ## Architecture

@@ -68,7 +68,8 @@ typedef struct {
 	int found;
 	const char *answer;
 } fake_owner;
-static int ask(const fake_owner *f) { return og_padlogic_owner(f->found, f->found ? f->answer : NULL); }
+static int ask(const fake_owner *f) { return og_padlogic_owner(f->found, f->found ? f->answer : NULL, 0); }
+static int ask_recur(const fake_owner *f) { return og_padlogic_owner(f->found, f->found ? f->answer : NULL, 1); }
 
 static void owner_yields(void)
 {
@@ -80,6 +81,13 @@ static void owner_yields(void)
 	CHECK(ask(&missing) == OG_OWN_OPEN, "no pad_owner proc: open");
 	CHECK(ask(&null_answer) == OG_OWN_OPEN, "no answer: open");
 	CHECK(ask(&self) == OG_OWN_OPEN, "\"overgrowth\": open");
+	/* the recur module loaded: with no pad_owner proc (a Recur from before the hand-off) the pad is Recur's; with
+	 * the proc, its answer decides as above */
+	CHECK(ask_recur(&missing) == OG_OWN_CLOSE, "Recur loaded, no pad_owner proc: close, do not open");
+	CHECK(ask_recur(&empty) == OG_OWN_OPEN, "Recur loaded, pad_owner \"\": open");
+	CHECK(ask_recur(&null_answer) == OG_OWN_OPEN, "Recur loaded, no answer: open");
+	CHECK(ask_recur(&recur) == OG_OWN_CLOSE, "Recur loaded, \"recur\": close");
+	CHECK(ask_recur(&self) == OG_OWN_OPEN, "Recur loaded, \"overgrowth\": open");
 	printf("owner_yields: done\n");
 }
 

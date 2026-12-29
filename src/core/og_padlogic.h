@@ -6,7 +6,7 @@
 #pragma once
 #include "core/og_pad.h"
 
-/* buttons by position (an SN30 Pro's labels in the comments) */
+/* buttons by position (the letters in the comments are the common face labels of a standard gamepad) */
 enum {
 	OG_BTN_SOUTH,   /* B: home */
 	OG_BTN_EAST,    /* A: flash */
@@ -44,10 +44,13 @@ const char *og_padlogic_up(og_padlogic_chord *c, int btn);
  * dead zone (og_pad applies it) */
 og_pad_in og_padlogic_input(float lx, float ly, float rx, float ry, float l2, float r2);
 
-/* pad_owner: whether the reader may hold the pad. found = the global proc exists; answer = its name (NULL ok).
- * A missing proc, "" and "overgrowth" are free; any other name owns it: close the pad and do not open one. */
+/* pad_owner: whether the reader may hold the pad. found = the global proc exists; answer = its name (NULL ok);
+ * recur_loaded = the Recur module is loaded. "" and "overgrowth" are free; any other name owns it: close the pad
+ * and do not open one. A missing proc is free, unless Recur is loaded: a Recur built before the controller
+ * hand-off reads the pad without registering pad_owner, so the pad counts as Recur's (else every press acts
+ * twice). */
 enum { OG_OWN_OPEN = 1, OG_OWN_CLOSE = 0 };
-int og_padlogic_owner(int found, const char *answer);
+int og_padlogic_owner(int found, const char *answer, int recur_loaded);
 
 /* which source the stick payloads go to (by uuid) and what it last heard */
 #define OG_PADLOGIC_UUID 64

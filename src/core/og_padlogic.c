@@ -62,9 +62,11 @@ og_pad_in og_padlogic_input(float lx, float ly, float rx, float ry, float l2, fl
 	return in;
 }
 
-int og_padlogic_owner(int found, const char *answer)
+int og_padlogic_owner(int found, const char *answer, int recur_loaded)
 {
-	if (!found || !answer || !answer[0] || !strcmp(answer, "overgrowth"))
+	if (!found)
+		return recur_loaded ? OG_OWN_CLOSE : OG_OWN_OPEN;
+	if (!answer || !answer[0] || !strcmp(answer, "overgrowth"))
 		return OG_OWN_OPEN;
 	return OG_OWN_CLOSE;
 }

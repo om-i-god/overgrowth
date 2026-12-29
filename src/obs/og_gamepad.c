@@ -127,7 +127,9 @@ static void send_msgs(const og_padlogic_msg *m, int n)
 
 /* ------------------------------------------------------------------------------------------- the hand-off */
 
-/* the global pad_owner's answer into who ("" when there is no proc or no answer); OG_OWN_OPEN / OG_OWN_CLOSE */
+/* the global pad_owner's answer into who ("" when there is no proc or no answer); OG_OWN_OPEN / OG_OWN_CLOSE.
+ * With no pad_owner proc but the recur module loaded (a Recur from before the hand-off, which reads the pad on its
+ * own), the pad is Recur's: who names it so the reader logs once that it stays off. */
 static int ask_owner(char who[64])
 {
 	who[0] = 0;
@@ -136,7 +138,10 @@ static int ask_owner(char who[64])
 	const char *name = found ? calldata_string(&cd, "name") : NULL;
 	if (name)
 		snprintf(who, 64, "%s", name);
-	int own = og_padlogic_owner(found, name); /* before the free: name lives in cd */
+	int recur = !found && obs_get_module("recur") != NULL;
+	if (recur)
+		snprintf(who, 64, "%s", "an older Recur without the controller hand-off");
+	int own = og_padlogic_owner(found, name, recur); /* before the free: name lives in cd */
 	calldata_free(&cd);
 	return own;
 }
