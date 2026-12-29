@@ -26,7 +26,10 @@
 //    shadeGround() computes its two slope terr() samples once.
 //  - Speed (same picture, checked by tools/parity.sh): params() reloads Pm from parTex only when Wb changes
 //    (outside a band Wb is 0 or 1 at every z, so one load per pixel instead of one per march step);
-//    particles() rejects on row 0 of ptTex before it loads row 1; on OpenGL (libobs defines _OPENGL) march()
+//    particles() rejects on row 0 of ptTex before it loads row 1; march() skips trees() above treeTop(),
+//    flowers() returns early when no candidate's ly can reach a flower, redwoods() skips terr() for columns
+//    out of reach, pure reject tests run cheapest first and march() calls comp() only where it is read (each
+//    a bound, not an approximation: the frames are bit-identical); on OpenGL (libobs defines _OPENGL) march()
 //    and reflMarch() keep the reference's two separate loops (the shared loop is the D3D11 compile-time
 //    measure and costs ~1 ms a frame on the GPU).
 //  - Q comes from uv (OBS uv has y = 0 at the top; Q.y counts up from the bottom as gl_FragCoord does).
@@ -436,7 +439,11 @@ bool redwoods(inout Ctx G,float wx,float wy,float zw,int zi,float px,float cmx){
   float W=.7+1.1*rk(s,3);
   float cx=(float(ci)+.5+(rk(s,0)-.5)*.5)*TC;
   if(abs(cx-pc)<W*1.5+1.)continue;
-  float lx=wx-cx;float wa=0.;float gy=terr(G,cx,zw,wa);float ly=wy-gy;
+  float lx=wx-cx;
+  // perf: w below is at most max(W*1.61,.6px) (ly >= -.1) and a branch needs |lx| < w + 1.5, so a column
+  // farther out than that cannot draw: skip its terr()
+  if(abs(lx)>=max(W*1.61,.6*px)+1.5)continue;
+  float wa=0.;float gy=terr(G,cx,zw,wa);float ly=wy-gy;
   if(ly<-.1)continue;
   float w=max(W*(1.+.55*exp(-ly*.9))*(1.-min(ly,40.)*.006),.6*px);
   float side=sign(pc-cx);
@@ -701,11 +708,11 @@ bool under(inout Ctx G,float wx,float wy,float zw,int zi,float px,float cmx){
  float pc=pathX(zw);float ph=max(G.Pm4.x*.6,max(G.Pm3.y+.1,.5));
  int c0=int(floor(wx/UC));
  for(int j=-1;j<=int(ONE);j++){int c=c0+j;uint s=hs2(c,zi*11+5);s=hu(s^uint(rk(s,15)<G.Wb?SEED.y:SEED.x));
+  float cx=(float(c)+.15+.7*rk(s,0))*UC;
+  float lx=wx-cx;if(abs(lx)>1.)continue; // perf: the position tests first (pure tests, same result)
+  if(abs(cx-pc)<ph)continue;
   float4 u4=G.Pm1;if(!keyNew(G,s))u4.x=po.x;
   float a0=u4.x,a1=a0+u4.y,a2=a1+u4.z,a3=a2+u8.x,a4=a3+u8.y,a5=a4+u8.z,tot=a5+u8.w;
-  float cx=(float(c)+.15+.7*rk(s,0))*UC;
-  float lx=wx-cx;if(abs(lx)>1.)continue;
-  if(abs(cx-pc)<ph)continue;
   if(rk(s,1)>min(tot*(.55+.5*cmx),.95))continue;
   float r=rk(s,2)*tot;int sp=r<a0?0:r<a1?1:r<a2?2:r<a3?3:r<a4?4:r<a5?5:6;
   float wa=0.;float gy=terr(G,cx,zw,wa);if(wa>.5)continue;
@@ -780,17 +787,20 @@ bool flowers(inout Ctx G,float wx,float wy,float ly,float zw,int zi,int lv,float
  float fc=lv==0?.2:lv==1?.27:.36;
  float fade=lv==0?1.-smoothstep(D1-1.5,D1,dz):lv==1?1.-smoothstep(D2-3.,D2,dz):1.-smoothstep(20.,28.,dz);
  if(fade<=0.)return false;
+ // perf: a candidate's ly (below) is this ly moved by GS over |fx - wx| <= .17, so when even that cannot
+ // reach [-.02, .6] no candidate draws (the same picture)
+ {float gb=.17*abs(G.GS)+.001;if(ly-gb>.6||ly+gb<-.02)return false;}
  float pc=pathX(zw);
  float fcx=wx/fc;int ci=int(floor(fcx));int jo=frac(fcx)<.5?-1:0;
  for(int j=0;j<=int(ONE);j++){
   int c=ci+jo+j;uint s=hs2(c,zi*3+1);
   float fx=(float(c)+.2+.6*rk(s,0))*fc;
   if(abs(wx-fx)>.17)continue;
+  ly=wy-(G.GY+G.GS*(fx-wx));if(ly<-.02||ly>.6)continue; // perf: the cheap test first (pure tests, same result)
   float fpat=hh(int(floor(fx*.5)),int(floor(zw*.5))+911);
   float dens=(keyNew(G,s)?G.Pm1.w:po.y)*lerp(1.,cm.y,.5)*(1.4-.35*cm.x);
   if(rk(s,1)>dens*(.3+.7*fpat))continue;
   if(abs(fx-pc)<.35*G.Pm4.x||(G.Pm9.x>.5&&fx-pc>-.9))continue;
-  ly=wy-(G.GY+G.GS*(fx-wx));if(ly<-.02||ly>.6)continue;
   float wp=G.Pm2.z,wb=G.Pm2.w,ww=G.Pm3.x;
   float r=rk(s,2)*(wp+wb+ww);int sp=0;
   if(r<wp)sp=0;else if(r<wp+wb)sp=1;else{float4 m=G.Pm6;float r2=rk(s,3)*(m.x+m.y+m.z+m.w+1e-4);sp=r2<m.x?2:r2<m.x+m.y?3:r2<m.x+m.y+m.z?4:5;}
@@ -848,6 +858,11 @@ bool grass(inout Ctx G,float wx,float wy,float ly,float zw,int zi,int lv,float p
 // objects() without its trees()/redwoods() tail, which march() calls itself (trees() is shared with the
 // water reflection). 1 = hit, 2 = go on to trees() and redwoods() (lv 2, past the distance dither, under()
 // missed), 0 = miss.
+// perf: trees() draws only where a candidate's ly = wy - terr(cx) is <= 8, with |cx - wx| <= 2.25. Over that
+// span terr() moves by at most 1.36|bh| (bank + slope) + .22 (noise) + .3 (path dip) + the sea and falls terms
+// (each term's own range; max with the water line moves no more), so a step whose own ly (at wx) is above
+// treeTop() cannot reach a tree: march() skips the call (the same picture).
+float treeTop(inout Ctx G){return 8.53+1.36*abs(G.Pm3.z)+(G.Pm9.x>0.?2.8*G.Pm9.x:0.)+(G.Pm9.y>0.?3.4*G.Pm9.y:0.);}
 int objectsPre(inout Ctx G,float wx,float wy,float ly,float zw,int zi,int lv,float px,float dz,float4 cm,float wat){
  if(ly<1.5&&wat<.5){
   G.GY=wy-ly;
@@ -922,9 +937,10 @@ void march(inout Ctx G,inout Wt W){
   if(G.RD.y>0.&&ly>11.+40.*G.Pm7.z)break;
   float px=t/G.F;
   int lv=(zi%4==0)?2:(zi%2==0)?1:0;
-  float4 cm=comp(G,zw);
+  float4 cm=float4(0.,0.,0.,0.);if((ly<1.5&&wat<.5)||lv==2)cm=comp(G,zw); // perf: only where objectsPre reads it
   int o=objectsPre(G,wx,wy,ly,zw,zi,lv,px,dz,cm,wat);
-  if(o==2){if(trees(G,wx,wy,zw,zi,px,cm.x))o=1;else if(redwoods(G,wx,wy,zw,zi,px,cm.x))o=1;}
+  if(o==2){bool hT=false;if(ly<=treeTop(G))hT=trees(G,wx,wy,zw,zi,px,cm.x);
+   if(hT)o=1;else if(redwoods(G,wx,wy,zw,zi,px,cm.x))o=1;}
   if(o==1){G.HT=t;G.KIND=1;G.HP=float3(wx,wy,zw);return;}
   tp=t;zi+=st;
  }
@@ -958,7 +974,7 @@ void march(inout Ctx G,inout Wt W){
   }
   params(G,zw);
   float wat=0.;float gy=terr(G,wx,zw,wat);
-  bool tryT=false;float px=0.,tpx=0.,cmx=0.;
+  bool tryT=false,skipT=false;float px=0.,tpx=0.,cmx=0.;
   if(ph==0){
    G.GS=G.TS;
    if(wy<gy){
@@ -980,17 +996,18 @@ void march(inout Ctx G,inout Wt W){
    if(G.RD.y>0.&&ly>11.+40.*G.Pm7.z)break;
    px=t/G.F;
    int lv=(zi%4==0)?2:(zi%2==0)?1:0;
-   float4 cm=comp(G,zw);
+   float4 cm=float4(0.,0.,0.,0.);if((ly<1.5&&wat<.5)||lv==2)cm=comp(G,zw); // perf: only where objectsPre reads it
    int o=objectsPre(G,wx,wy,ly,zw,zi,lv,px,dz,cm,wat);
    if(o==1){G.HT=t;G.KIND=1;G.HP=float3(wx,wy,zw);break;}
-   tryT=o==2;tpx=px;cmx=cm.x;
+   tryT=o==2;tpx=px;cmx=cm.x;skipT=ly>treeTop(G);
   }else{
    if(wy<gy){W.rc=ramp(G,R_GA,.3);W.hit=1;break;}
    if(wy-gy>9.)break;
    tryT=true;tpx=(t+G.HT)/G.F;cmx=comp(G,zw).x;
   }
   if(tryT){
-   if(trees(G,wx,wy,zw,zi,tpx,cmx)){
+   bool hT=false;if(!skipT)hT=trees(G,wx,wy,zw,zi,tpx,cmx);
+   if(hT){
     if(ph==0){G.HT=t;G.KIND=1;G.HP=float3(wx,wy,zw);}
     else{W.rc=ramp(G,G.M,G.SH);W.hit=1;}
     break;}

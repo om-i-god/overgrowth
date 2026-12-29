@@ -33,7 +33,7 @@ Run this on your own setup before show day. Tick as you go.
 
 - [ ] Open **View > Stats** with Overgrowth on the show canvas at Pixel size 480 x 270.
 - [ ] Watch **Average time to render frame** and **Missed frames** (and **Skipped frames**) for a few minutes while a place grows in.
-- [ ] Headless, the shader takes about 6.5 to 8 ms per frame at 480 x 270 on this Mac. At a 30 fps canvas there is plenty of room; at 60 fps, check it on the show machine.
+- [ ] Headless, the shader takes about 4.5 to 6 ms per frame at 480 x 270 on this Mac (`budget` fails above 7.5 ms). At a 30 fps canvas there is plenty of room; at 60 fps, check it on the show machine.
 - [ ] If frames are missed, choose one: run the canvas at 30 fps, set **Pixel size** to 320 x 180, or leave as is if it looks fine to you.
 
 ## Projector

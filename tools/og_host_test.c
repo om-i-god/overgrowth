@@ -7,7 +7,7 @@
  * Prints `PASS <case>` or `FAIL <case>: why` per case and exits non-zero on any FAIL. Every source runs
  * with OG_FIXED_DT=0.0166667 (one fixed step per OBS tick; `drift` uses 0.1) and OG_SEED=1 (a reproducible
  * Journey). The harness waits for each OBS tick before it draws, so consecutive frames are consecutive steps.
- * OG_NO_BUDGET=1 skips `budget` (informational: it prints WARN, never FAIL). `compile`, `parity`, `looks`, `sweep`
+ * OG_NO_BUDGET=1 skips `budget` (FAIL when a place's Draw is over 7.5 ms at 480x270; not in ctest's `host`). `compile`, `parity`, `looks`, `sweep`
  * and `steady` run only when named. Snaps (.ppm) go to <out_dir> (tools/contact.sh tiles the places). */
 #include <obs.h>
 #include <obs-module.h>
@@ -37,7 +37,7 @@
 #define LUMA_LO 0.12
 #define LUMA_HI 0.85
 #define MIN_COLOURS 8
-#define DRAW_BUDGET_MS 8.0 /* GPU, Draw at 480x270 (WARN-level) */
+#define DRAW_BUDGET_MS 7.5 /* GPU, Draw at 480x270: `budget` fails above it (worst ~5.5 ms on the show Mac) */
 #define COMPILE_BUDGET_MS 180000.0 /* pixel.effect's one-time first-load compile (fxc on D3D11, CI's WARP) */
 
 static const char *out_dir;
@@ -2077,10 +2077,10 @@ out:
 	obs_source_release(s);
 }
 
-/* budget (WARN, never FAIL; OG_NO_BUDGET=1 skips it). Per place, at Pixel 480 (480x270) and 640 (640x360):
+/* budget (FAIL over DRAW_BUDGET_MS; OG_NO_BUDGET=1 skips it). Per place, at Pixel 480 (480x270) and 640 (640x360):
  *   draw: the Draw technique alone (the direct effect path of `compile`, the place's state at t = 10),
  *     the best of 8 batches of 60 frames back to back, wall time per frame with each batch's last read
- *     back: the GPU cost; the 8 ms target is on 480x270;
+ *     back: the GPU cost; the DRAW_BUDGET_MS bound is on 480x270;
  *   source: median of frames 31-150 of a source at that Pixel, 720p output, draw + upscale + 720p readback
  *     (CPU frame build included): informational. OG_BUDGET_DRAW_ONLY=1 skips it (prints 0).
  * OG_BUDGET_PLACES=<id,...> times only those places; OG_BUDGET_WEATHER=<0..4> draws that weather (default clear). */
@@ -2183,7 +2183,7 @@ static void case_budget(void)
 	double worst = 0;
 	int worst_p = 0;
 	printf("  ms per frame. draw = Draw alone (GPU, back to back); source = draw + upscale + 720p readback, median\n");
-	printf("  place          draw 480  draw 640  source 480  source 640   (target %.0f ms on draw 480)\n",
+	printf("  place          draw 480  draw 640  source 480  source 640   (bound %.1f ms on draw 480)\n",
 	       DRAW_BUDGET_MS);
 	int draw_only = getenv("OG_BUDGET_DRAW_ONLY") && strcmp(getenv("OG_BUDGET_DRAW_ONLY"), "0");
 	for (int p = 0; p < OG_NPLACES; p++) {
@@ -2199,11 +2199,11 @@ static void case_budget(void)
 			worst_p = p;
 		}
 	}
-	/* informational: the render-time check is made in real OBS at install */
-	if (over)
-		printf("WARN budget: %d of %d places over %.0f ms at 480x270 (worst %s %.2f ms)\n", over, OG_NPLACES,
+	if (over) {
+		printf("FAIL %s: %d of %d places over %.1f ms at 480x270 (worst %s %.2f ms)\n", c, over, OG_NPLACES,
 		       DRAW_BUDGET_MS, place_id(worst_p), worst);
-	else
+		fails++;
+	} else
 		printf("PASS %s (worst %s %.2f ms)\n", c, place_id(worst_p), worst);
 }
 

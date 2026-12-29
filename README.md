@@ -148,7 +148,8 @@ intended change to the picture. The core alone builds without OBS:
 `cmake -S . -B build -DOVERGROWTH_BUILD_PLUGIN=OFF`.
 
 `og_host_test <plugin> <out> budget` times the shader per place: the Draw alone at 480 x 270 and 640 x 360
-(the best of 8 batches of 60 frames; the target is 8 ms at 480 x 270), and the whole source at 720p.
+(the best of 8 batches of 60 frames; it fails when a place is over 7.5 ms at 480 x 270), and the whole
+source at 720p.
 `OG_BUDGET_DRAW_ONLY=1` skips the source timing, `OG_BUDGET_PLACES=poppy,redwood` times only the places
 listed, and `OG_BUDGET_WEATHER=4` times the Draw under that weather (0 clear to 4 petals). Other GPU work
 on the machine skews the numbers, so time with OBS and browsers closed.
