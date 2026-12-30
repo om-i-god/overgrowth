@@ -1206,10 +1206,12 @@ typedef struct {
 	int hits, frames;
 	double max_dx, max_dy, mean_lat, mean_up;
 	int hit_what, hit_frame;
+	double max_acc;   /* the largest change of the per-frame vertical step (an eased curve has no corner) */
+	int under;        /* frames with the camera under og_pad_floor at its own x (full stick: never) */
 } cor_run;
 static cor_run fly_extreme(int place, float sx, float sy, int fast, double z0, double secs)
 {
-	cor_run r = {0, 0, 0, 0, 0, 0, -1, -1};
+	cor_run r = {0, 0, 0, 0, 0, 0, -1, -1, 0, 0};
 	const float dt = 1.0f / 60;
 	og_wstate s;
 	og_world_init(&s, 1);
@@ -1230,7 +1232,7 @@ static cor_run fly_extreme(int place, float sx, float sy, int fast, double z0, d
 	og_cam fc;
 	og_frame(&s, 480, 270, &u, &fc);
 	memcpy(G.sea, u.sea, sizeof(G.sea));
-	float px = 0, py = 0;
+	float px = 0, py = 0, pvy = 0;
 	int n = (int)(secs * 60);
 	for (int f = 0; f < n; f++) {
 		og_pad_out o;
@@ -1250,12 +1252,17 @@ static cor_run fly_extreme(int place, float sx, float sy, int fast, double z0, d
 		if (f > 60) { /* the first second is the stick's own ease (og_pad, tested there and by the host's pad_jump) */
 			r.max_dx = fmax(r.max_dx, fabsf(ox - px));
 			r.max_dy = fmax(r.max_dy, fabsf(oy - py));
+			if (f > 61)
+				r.max_acc = fmax(r.max_acc, fabsf((oy - py) - pvy));
 		}
+		pvy = oy - py;
 		px = ox;
 		py = oy;
 		if (f < 60)
 			continue;
 		r.frames++;
+		if (c.y < og_pad_floor(&s, c.x, c.z, pa, pb) - 1e-4f)
+			r.under++;
 		r.mean_lat += fabsf(ox);
 		r.mean_up += oy;
 		static const float RX[5] = {0, .15f, -.15f, 0, 0}, RY[5] = {0, 0, 0, .15f, -.15f};
@@ -1328,6 +1335,37 @@ static void pad_reach_tables(void)
 	printf("pad_reach_tables: %d tree points past the tables' reach checked, %d inside a shape\n", checked, over);
 }
 
+/* the falls' cliffs (3.4 u over 0.7 u sideways, ramping in over 8 u of flight): with the stick held sideways the
+ * ground floor must lift the camera on an eased curve, early enough that it is never under the floor, at Speed 1
+ * (<= 0.03 u per frame) and at the fastest rate (speed bend up + surge, ~10 u/s) */
+static void pad_falls_lift(void)
+{
+	static const float EX[6][3] = {{-1, 0, 0}, {1, 0, 0}, {-.7071f, -.7071f, 0}, {.7071f, -.7071f, 0}, {-1, 0, 1}, {1, 0, 1}};
+	static const char *EN[6] = {"left", "right", "down-left", "down-right", "fast left", "fast right"};
+	int pl = og_place_find("falls");
+	for (int e = 0; e < 6; e++)
+		for (int k = 0; k < 3; k++) {
+			/* each flight starts 30 u before a falls (one every 110 u, centred on 55 + 110 n) */
+			double z0 = 110.0 * (3 + 7 * k + e) + 25;
+			cor_run r = fly_extreme(pl, EX[e][0], EX[e][1], (int)EX[e][2], z0, EX[e][2] ? 30 : 40);
+			printf("pad_falls_lift %-10s z0 %6.0f: worst step %.3f u/frame (sideways %.3f), worst change of step %.4f, "
+			       "%d frames under the floor\n", EN[e], z0, r.max_dy, r.max_dx, r.max_acc, r.under);
+			/* the lift's speed: OG_PAD_LIFT_V (0.03 u per frame) at Speed 1, x sqrt(rate / Speed 1's) at the
+			 * fastest (~0.075). Its change per frame, where only the floor moves the camera (the stick straight
+			 * sideways; a down corner also meets the corridor's reach down, tested in pad_corridor): at most a
+			 * full reversal of that speed through its ease (2 vmax (1 - exp(-dt / OG_PAD_LIFT_VTAU)) dt:
+			 * 0.0113 at Speed 1, ~0.03 at the fastest) */
+			int side = EX[e][1] == 0;
+			double my = EX[e][2] ? 0.08 : 0.032, ma = EX[e][2] ? 0.032 : 0.012;
+			CHECK(r.max_dy <= my, "falls %s: the floor lifted the camera %.3f u in one frame (want <= %.3f)", EN[e],
+			      r.max_dy, my);
+			CHECK(!side || r.max_acc <= ma, "falls %s: the lift's step changed by %.4f u/frame in one frame (want <= "
+			      "%.3f: an eased curve)", EN[e], r.max_acc, ma);
+			CHECK(r.under == 0, "falls %s: the camera was under the floor on %d frames", EN[e], r.under);
+			CHECK(r.hits == 0, "falls %s: the camera entered a shape on %d frames", EN[e], r.hits);
+		}
+}
+
 static void pad_corridor(void)
 {
 	static const float EX[8][3] = {{-1, 0, 0},           {1, 0, 0},          {-.7071f, .7071f, 0}, {.7071f, .7071f, 0},
@@ -1346,12 +1384,15 @@ static void pad_corridor(void)
 			cor_run r = fly_extreme(pl, EX[e][0], EX[e][1], (int)EX[e][2], 300 + 997.0 * pl + 131.0 * e, secs);
 			total += r.hits;
 			printf(" %s %.2f%s", EN[e], e >= 2 && e < 6 ? r.mean_lat / .7071 : r.mean_lat, r.hits ? "!" : "");
+			if (getenv("OG_COR_DY")) /* the worst step per frame of each flight */
+				printf("[dx %.3f dy %.3f]", r.max_dx, r.max_dy);
 			CHECK(r.hits == 0, "%s %s: the camera entered a shape on %d of %d frames (first at frame %d: %s)",
 			      og_place_id(pl), EN[e], r.hits, r.frames, r.hit_frame,
 			      r.hit_what < 0 ? "?" : WHAT[r.hit_what]);
-			/* a glide, not a snap: at most 0.12 u sideways and 0.2 u up / down per frame at Speed 1; at the
-			 * fastest rate (~10 u/s) 0.5 / 0.65 (the falls' cliffs come at the camera that fast: the floor lifts it) */
-			double mx = EX[e][2] ? 0.5 : 0.12, my = EX[e][2] ? 0.65 : 0.2;
+			/* a glide, not a snap: at most 0.12 u sideways and 0.1 u up / down per frame at Speed 1; at the
+			 * fastest rate (~10 u/s) 0.2 / 0.1 (the falls' cliffs lift the camera on the floor's eased lift,
+			 * pad_falls_lift) */
+			double mx = EX[e][2] ? 0.2 : 0.12, my = 0.1;
 			CHECK(r.max_dx <= mx && r.max_dy <= my, "%s %s: the camera moved %.3f u sideways / %.3f u up in one frame",
 			      og_place_id(pl), EN[e], r.max_dx, r.max_dy);
 			if (pl == 12 || pl == 13 || pl == 14) /* desert, dunes, alpine: no trees, sunflowers or redwoods */
@@ -1550,6 +1591,7 @@ int main(void)
 	place_random();
 	pad_surge_times();
 	pad_reach_tables();
+	pad_falls_lift();
 	pad_corridor();
 	if (fails) {
 		printf("%d failure(s)\n", fails);

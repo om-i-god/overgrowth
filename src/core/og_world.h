@@ -58,6 +58,19 @@
 #define OG_PAD_COR_DH 0.25f
 #define OG_PAD_COR_WIDEN 0.3f   /* a corridor that opens eases out with this tau per pole (two poles), seconds */
 #define OG_PAD_CLEAR 0.35f    /* the camera stays this far above the highest ground it can be over (og_pad_floor) */
+/* the floor's lift (og_world_drive -> og_camera): steered onto higher ground (the falls' cliffs: 3.4 u over 0.7 u
+ * sideways) the camera rises on an eased curve that starts before it gets there, never faster than OG_PAD_LIFT_V
+ * (x sqrt(rate / Speed 1's rate) when faster); the sideways glide waits for the height (pad_omax_l / _r), and the
+ * camera is never over ground higher than itself */
+#define OG_PAD_LIFT_V 1.8f        /* u/s at Speed 1 (0.03 u per 1/60 s frame) */
+#define OG_PAD_LIFT_MARGIN 0.1f   /* the lift aims this far over the floor it found, so its ease never lags under it
+				   * (sideways; steering down, the margin fades out: full down reaches the floor) */
+#define OG_PAD_LIFT_TAU 0.4f      /* the lift's approach to its target, s */
+#define OG_PAD_LIFT_VTAU 0.08f    /* the lift's speed is eased with this tau, s (no corner in the curve) */
+#define OG_PAD_LIFT_ROUND 0.25f   /* the corner where the lift takes over from the stick's height is rounded this wide, u */
+#define OG_PAD_OMAX_CLOSE 0.08f   /* the sideways bound over the ground closes with this tau per pole (two poles), s */
+#define OG_PAD_LIFT_AHEAD_S 1.5f  /* the lift looks 1 u + this many seconds of flight ahead .. */
+#define OG_PAD_LIFT_AHEAD_MAX 20.0f /* .. up to this many units (og_pad_lift_ahead) */
 #define OG_PAD_LOOK 0.35f     /* look: yaw offset at full stick, radians */
 #define OG_PAD_FOG0 0.3f      /* mist: the thick bank's fog start .. */
 #define OG_PAD_FOG1 6.0f      /* .. and end (FOG: smoothstep(FOG.x, FOG.y, distance)); mist eases the fog toward it */
@@ -114,6 +127,11 @@ typedef struct og_wstate {
 								   * right of the path centre, by height over the path's
 								   * base (see OG_PAD_COR_*) */
 	float pad_cor_l1[OG_PAD_COR_NB], pad_cor_r1[OG_PAD_COR_NB]; /* their first easing pole */
+	float pad_lift, pad_lift_v, pad_lift_t; /* the floor's eased lift over the rest camera, its speed (u/s) and its
+					 * last target, while pad_cor_on */
+	float pad_omax_l, pad_omax_r; /* how far left / right of the path centre the ground stays under the camera,
+				       * eased as it opens (og_world_drive; og_camera bounds the steer by it) */
+	float pad_omax_l1, pad_omax_r1, pad_omax_l2, pad_omax_r2; /* its two easing poles */
 } og_wstate;
 
 typedef struct og_cam {
@@ -143,6 +161,8 @@ void og_pad_corridor(const og_wstate *s, const float pa[][4], const float pb[][4
 float og_pad_reach(int kind, int brackets, float size, float ly);
 /* how far ahead (units) the corridor looks at a flight rate (u/s) */
 float og_pad_corridor_ahead(float rate);
+/* how far ahead (units) the floor's lift looks at a flight rate (u/s) */
+float og_pad_lift_ahead(float rate);
 /* C at height h over the path's base (linear between bins, clamped at the ends) */
 float og_pad_corridor_at(const float cor[OG_PAD_COR_NB], float h);
 /* the path's base height at z (Gz x Pm3.w plus the ledges: terr()'s b): the corridor's heights are over it */

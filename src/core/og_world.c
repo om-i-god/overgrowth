@@ -334,6 +334,9 @@ static void p_at(const og_wstate *s, double z, const float pa[][4], const float 
 			p[i][j] = pa[i][j] + ((double)pb[i][j] - pa[i][j]) * w;
 }
 
+/* one entry of pAt (the same arithmetic as p_at, for the hot paths that read only a few) */
+#define PV(i, j) (pa[i][j] + ((double)pb[i][j] - pa[i][j]) * w_)
+
 static double path_x(double z) { return 2.2 * sin(z * .021) + 1.1 * sin(z * .047 + 1.3) + .5 * sin(z * .093 + 2.1); }
 static double gz(double z) { return 1.3 * sin(z * .017 + .5) + .6 * sin(z * .041 + 2) + .25 * sin(z * .11 + 1); }
 float og_path_x(double z) { return (float)path_x(z); }
@@ -370,7 +373,123 @@ float og_center_y(const og_wstate *s, double z, const float pa[][4], const float
 
 static double cor_reach(const float *l, const float *r, double h0, double cref, int dir, double far);
 
-og_cam og_camera(const og_wstate *s, const float pa[][4], const float pb[][4])
+/* the rest camera's height at z (og_camera without the pad) */
+static double rest_y(const og_wstate *s, double z, const float pa[][4], const float pb[][4])
+{
+	double y = 0;
+	for (int k = 0; k < 4; k++)
+		y += center_y(s, z + k * 1.5, pa, pb);
+	double p[OG_NPARAM][4];
+	p_at(s, z, pa, pb, p);
+	return y / 4 + p[4][1];
+}
+
+/* sideways: full stick reaches the corridor's edge on that side. Where the path centre itself is blocked at a height
+ * by a shape on the other side (only ever at the rest camera's own height: up / down never go there), the reach
+ * shrinks by the blockage, so it eases rather than snapping */
+static double pad_lat(const float *cl, const float *cr, double sx, double h)
+{
+	return fmax(0.0, fmin((double)OG_PAD_STEER_X, og_pad_corridor_at(sx < 0 ? cl : cr, (float)h) -
+								  fmax(0.0, -fmin(og_pad_corridor_at(cl, (float)h),
+										  og_pad_corridor_at(cr, (float)h)))));
+}
+
+/* the shader's terr() bounded from above: its noise terms at their largest (n2 = 1, the sea's far edge at its
+ * farthest, the falls on both sides), the creek's cut left out, never below the water level (th_x of th_at). th_at
+ * holds what depends on z only, so a row of x at one z (floor_reach) reuses it */
+typedef struct {
+	double pc, b, rw, bh, sea, fz;
+} terr_row;
+static void th_at(const og_wstate *s, double z, const float pa[][4], const float pb[][4], terr_row *r)
+{
+	double w_ = band_w(s, z);
+	double p33 = PV(3, 3), p92 = PV(9, 2), p91 = PV(9, 1);
+	r->pc = path_x(z);
+	r->b = gz(z) * p33 + (p92 > 0 ? ledge(z) * p92 : 0);
+	r->rw = PV(3, 1);
+	r->bh = PV(3, 2);
+	r->sea = PV(9, 0);
+	r->fz = 0;
+	if (p91 > 0) {
+		double zf = (floor(z / 110) + .5) * 110, zm = 1 - ss(5, 13, fabs(z - zf));
+		r->fz = p91 * zm * 3.4;
+	}
+}
+static double th_x(const terr_row *r, double x)
+{
+	double dx = fabs(x - r->pc), rw = r->rw, bh = r->bh;
+	double sm = ss(rw, rw + 1.3, dx);
+	double g = r->b + bh * sm + .16 * bh * fmax(0, dx - rw - 1.6) + .22 * .5 * sm;
+	if (rw > .01)
+		g -= .3 * (1 - sm);
+	if (r->sea > 0) {
+		double ds = x - r->pc, sx = 2.6 + 1.2;
+		g += r->sea * (1.3 * ss(1, 4.5, -ds) - 1.5 * ss(sx - 1, sx + 2.5, ds));
+	}
+	if (r->fz != 0)
+		g += r->fz * ss(rw + .5, rw + 1.2, dx);
+	double wl = r->b - .08;
+	return g > wl ? g : wl;
+}
+
+/* og_pad_floor's four rows (z .. z + 1.5) */
+typedef struct {
+	terr_row r[4];
+} floor_rows;
+static void floor_rows_at(const og_wstate *s, double z, const float pa[][4], const float pb[][4], floor_rows *f)
+{
+	for (int k = 0; k < 4; k++)
+		th_at(s, z + k * .5, pa, pb, &f->r[k]);
+}
+static double floor_x(const floor_rows *f, double x)
+{
+	double g = -1e9;
+	for (int k = 0; k < 4; k++) {
+		double t = th_x(&f->r[k], x);
+		g = t > g ? t : g;
+	}
+	return g + OG_PAD_CLEAR;
+}
+
+float og_pad_floor(const og_wstate *s, float x, double z, const float pa[][4], const float pb[][4])
+{
+	floor_rows f;
+	floor_rows_at(s, z, pa, pb, &f);
+	return (float)floor_x(&f, x);
+}
+
+/* the farthest offset (0 .. cap, on the side of sgn) with og_pad_floor <= F all the way out from the path centre (to
+ * 0.25 / 1024 u; 0 when the centre itself is over F) */
+static double floor_reach(const og_wstate *s, double z, double sgn, double F, double cap, const float pa[][4],
+			  const float pb[][4])
+{
+	const double STEP = 0.25;
+	floor_rows fr;
+	floor_rows_at(s, z, pa, pb, &fr);
+	double pc = path_x(z), o = 0;
+	if ((float)floor_x(&fr, (float)pc) > F)
+		return 0;
+	while (o < cap) {
+		double o1 = o + STEP < cap ? o + STEP : cap;
+		if ((float)floor_x(&fr, (float)(pc + sgn * o1)) > F) {
+			/* the crossing, by bisection: the floor is not linear inside a step (the falls' smoothstep) */
+			for (int i = 0; i < 10; i++) {
+				double om = (o + o1) * 0.5;
+				if ((float)floor_x(&fr, (float)(pc + sgn * om)) > F)
+					o1 = om;
+				else
+					o = om;
+			}
+			return o;
+		}
+		o = o1;
+	}
+	return cap;
+}
+
+/* og_camera; with the drive on (pad_cor_on), *hfl gets the height the sideways reach is bounded at: the ground may
+ * rise to it under the camera (the camera's height, or its floor when a part stick holds it under the floor) */
+static og_cam camera_at(const og_wstate *s, const float pa[][4], const float pb[][4], double *hfl)
 {
 	double z = s->camZ;
 	double y = 0;
@@ -410,18 +529,25 @@ og_cam og_camera(const og_wstate *s, const float pa[][4], const float pb[][4])
 		/* up / down stop before any height where the path centre is less clear than it is at rest (cref) */
 		double cref = fmin(0.0, fmin(og_pad_corridor_at(cl, (float)hb0), og_pad_corridor_at(cr, (float)hb0)));
 		double up = cor_reach(cl, cr, hb0, cref, 1, OG_PAD_STEER_UP), dn = cor_reach(cl, cr, hb0, cref, -1, 1e3);
-		/* sideways: full stick reaches the corridor's edge on that side. Where the path centre itself is
-		 * blocked at a height by a shape on the other side (only ever at the rest camera's own height: up / down
-		 * never go there), the reach shrinks by the blockage, so it eases rather than snapping */
-#define OG_PAD_LAT(hh)                                                                                       \
-	(fmax(0.0, fmin((double)OG_PAD_STEER_X,                                                                \
-			og_pad_corridor_at(sx < 0 ? cl : cr, (float)(hh)) -                                     \
-				fmax(0.0, -fmin(og_pad_corridor_at(cl, (float)(hh)), og_pad_corridor_at(cr, (float)(hh)))))))
 		/* the reach at the rest height (lat_a) puts the floor under x_a; then the height; then the reach at
 		 * that height (lat_b). The camera takes the smaller: the ground bound only rises outward within the
 		 * steer's reach (og_pad_floor), so the nearer x is never under the floor the height was built on */
-		double lat_a = OG_PAD_LAT(hb0);
-		double fl = og_pad_floor(s, (float)(path_x(z) + sx * lat_a), z, pa, pb);
+		double lat_a = pad_lat(cl, cr, sx, hb0), fl;
+		double sdn = sy < 0 ? -sy : 0, ww = sqrt(sx * sx + sdn * sdn), side_frac = ww > 0 ? fabs(sx) / ww : 0;
+		if (s->pad_cor_on) {
+			/* with the drive: the floor is its eased lift (pad_lift over the rest height), which looked ahead
+			 * along the flight and to where the corridor's glide is going and rose early on a curve; never
+			 * under the ground at the path centre. Sideways the camera goes no farther than pad_omax_l / _r
+			 * (how far the ground stays under it, eased): so a cliff the steer or the glide meets lifts the
+			 * camera on the lift's curve, and the glide waits for the height instead of the ground snapping
+			 * the camera up */
+			double fc = og_pad_floor(s, (float)path_x(z), z, pa, pb);
+			/* the lift's margin is for the sideways reach (pad_omax); full down still reaches the ground bound */
+			fl = y0 + s->pad_lift - OG_PAD_LIFT_MARGIN * (1 - side_frac);
+			fl = fl > fc ? fl : fc;
+		} else {
+			fl = og_pad_floor(s, (float)(path_x(z) + sx * lat_a), z, pa, pb);
+		}
 		/* the floor is a bound: the reference's own camera can sit under it (it never meets the ground). So
 		 * when it does, the floor rises from the camera's height to the bound with the steer down / sideways
 		 * (w), and the pad never steps the camera at its first touch; full steer meets the bound. w is the
@@ -430,49 +556,77 @@ og_cam og_camera(const og_wstate *s, const float pa[][4], const float pb[][4])
 		double sd = sy < 0 ? -sy : 0, w = fmin(1.0, sqrt(sx * sx + sd * sd)), fe = fl > y0 ? y0 + (fl - y0) * w : fl;
 		double lo = fl > y0 - dn ? fl : y0 - dn;
 		double cy = sy >= 0 ? y0 + sy * up : y0 + ((lo < y0 ? lo : y0) - y0) * -sy;
-		c.y = (float)(cy > fe ? cy : fe);
-		double lat_b = OG_PAD_LAT(c.y - bz);
-#undef OG_PAD_LAT
-		c.x = (float)(path_x(z) + sx * (lat_a < lat_b ? lat_a : lat_b));
+		double ch = cy > fe ? cy : fe;
+		if (s->pad_cor_on) {
+			/* where the stick's height and the lift cross, a rounded corner (never under either, the same
+			 * outside OG_PAD_LIFT_ROUND x the stick's sideways reach): the lift takes the camera over without a
+			 * kink in its speed. Straight down the two are one height (the floor), with no corner to round */
+			double k = OG_PAD_LIFT_ROUND * w * side_frac, d = fabs(cy - fe);
+			if (d < k)
+				ch += (k - d) * (k - d) / (4 * k);
+		}
+		c.y = (float)ch;
+		double lat_b = pad_lat(cl, cr, sx, c.y - bz), off = fabs(sx) * (lat_a < lat_b ? lat_a : lat_b);
+		if (s->pad_cor_on) {
+			double om = sx < 0 ? s->pad_omax_l : s->pad_omax_r;
+			if (hfl)
+				*hfl = fl > c.y ? fl : c.y;
+			off = off < om ? off : om;
+			/* the ground under the camera's own x stays a hard bound (w as above): with the lift ahead of it
+			 * and the eased sideways bound it is already under the camera; if not, it lifts the camera by
+			 * the little it is over, rather than moving it sideways. Then the corridor's reach at that
+			 * height bounds x again (nearer x: never higher ground) */
+			double g = og_pad_floor(s, (float)(path_x(z) + (sx < 0 ? -off : off)), z, pa, pb);
+			double ge = g > y0 ? y0 + (g - y0) * w : g;
+			if (ge > c.y) {
+				c.y = (float)ge;
+				double lat_c = fabs(sx) * pad_lat(cl, cr, sx, c.y - bz);
+				off = off < lat_c ? off : lat_c;
+			}
+		}
+		c.x = (float)(path_x(z) + (sx < 0 ? -off : off));
 		c.yaw = (float)(yaw + clampd(pd->look, -1, 1) * OG_PAD_LOOK);
 	}
 	return c;
 }
 
-/* the shader's terr() bounded from above: its noise terms at their largest (n2 = 1, the sea's far edge at its
- * farthest, the falls on both sides), the creek's cut left out, never below the water level */
-static double terr_hi(const og_wstate *s, double x, double z, const float pa[][4], const float pb[][4])
+og_cam og_camera(const og_wstate *s, const float pa[][4], const float pb[][4]) { return camera_at(s, pa, pb, NULL); }
+
+/* the floor's lift target for og_world_drive: the highest og_pad_floor over the rest camera the camera will meet
+ * with the stick as it is, at the corridor's current reach, over the next og_pad_lift_ahead(rate) units of flight */
+static double pad_lift_target(const og_wstate *s, const float tl[], const float tr[], const float pa[][4],
+			      const float pb[][4])
 {
-	double P[OG_NPARAM][4];
-	p_at(s, z, pa, pb, P);
-	double pc = path_x(z), dx = fabs(x - pc);
-	double b = gz(z) * P[3][3] + (P[9][2] > 0 ? ledge(z) * P[9][2] : 0);
-	double rw = P[3][1], bh = P[3][2];
-	double sm = ss(rw, rw + 1.3, dx);
-	double g = b + bh * sm + .16 * bh * fmax(0, dx - rw - 1.6) + .22 * .5 * sm;
-	if (rw > .01)
-		g -= .3 * (1 - sm);
-	double sea = P[9][0];
-	if (sea > 0) {
-		double ds = x - pc, sx = 2.6 + 1.2;
-		g += sea * (1.3 * ss(1, 4.5, -ds) - 1.5 * ss(sx - 1, sx + 2.5, ds));
+	double z = s->camZ, sx = clampd(s->pad.steer_x, -1, 1), y0 = rest_y(s, z, pa, pb);
+	double p[OG_NPARAM][4];
+	p_at(s, z, pa, pb, p);
+	double bz = gz(z) * p[3][3] + (p[9][2] > 0 ? ledge(z) * p[9][2] : 0);
+	/* the farther of where the camera is (the eased corridor) and where the corridor's glide is going (tl / tr,
+	 * this frame's corridor): the ground bound only rises outward within the steer's reach (og_pad_floor) */
+	double la = pad_lat(s->pad_cor_l, s->pad_cor_r, sx, y0 - bz), lb = pad_lat(tl, tr, sx, y0 - bz);
+	double off = sx * (la > lb ? la : lb);
+	/* og_pad_floor every 1.5 u over the window (each covers its next 1.5 u, so together they cover the window
+	 * without a gap) against the rest camera's height there (rest_y's four centre heights 1.5 u apart, shared
+	 * between samples) */
+	enum { NS = (int)(OG_PAD_LIFT_AHEAD_MAX / 1.5f) + 2 };
+	double cyv[NS + 3], best = -1e9;
+	int n = (int)ceil(og_pad_lift_ahead(s->rate) / 1.5) + 1;
+	n = n < NS ? n : NS;
+	for (int m = 0; m < n + 3; m++)
+		cyv[m] = center_y(s, z + m * 1.5, pa, pb);
+	for (int j = 0; j < n; j++) {
+		double zz = z + j * 1.5, w_ = band_w(s, zz);
+		double yr = j ? (cyv[j] + cyv[j + 1] + cyv[j + 2] + cyv[j + 3]) / 4 + PV(4, 1) : y0;
+		double f = og_pad_floor(s, (float)(path_x(zz) + off), zz, pa, pb) - yr;
+		best = f > best ? f : best;
 	}
-	if (P[9][1] > 0) {
-		double zf = (floor(z / 110) + .5) * 110, zm = 1 - ss(5, 13, fabs(z - zf));
-		g += P[9][1] * zm * 3.4 * ss(rw + .5, rw + 1.2, dx);
-	}
-	double wl = b - .08;
-	return g > wl ? g : wl;
+	return best + OG_PAD_LIFT_MARGIN;
 }
 
-float og_pad_floor(const og_wstate *s, float x, double z, const float pa[][4], const float pb[][4])
+float og_pad_lift_ahead(float rate)
 {
-	double g = -1e9;
-	for (int k = 0; k < 4; k++) {
-		double t = terr_hi(s, x, z + k * .5, pa, pb);
-		g = t > g ? t : g;
-	}
-	return (float)(g + OG_PAD_CLEAR);
+	float a = 1.0f + OG_PAD_LIFT_AHEAD_S * (rate > 0 ? rate : 0);
+	return a < OG_PAD_LIFT_AHEAD_MAX ? a : OG_PAD_LIFT_AHEAD_MAX;
 }
 
 /* ---- the controller's clear corridor (og_world.h: OG_PAD_COR_*) -----------------------------------
@@ -1685,6 +1839,7 @@ void og_world_drive(og_wstate *s, float dt, float push, float flash, float shimm
 		float pa[OG_NPARAM][4], pb[OG_NPARAM][4], tl[OG_PAD_COR_NB], tr[OG_PAD_COR_NB];
 		og_world_params(s, pa, pb);
 		og_pad_corridor(s, pa, pb, tl, tr);
+		int first_touch = !s->pad_cor_on;
 		if (!s->pad_cor_on) {
 			for (int i = 0; i < OG_PAD_COR_NB; i++) {
 				s->pad_cor_l1[i] = s->pad_cor_l[i] = tl[i];
@@ -1706,6 +1861,47 @@ void og_world_drive(og_wstate *s, float dt, float push, float flash, float shimm
 			}
 #undef OG_EASE2
 		}
+		/* the floor's lift (og_camera): eased toward the highest floor ahead (pad_lift_target) on a curve, its
+		 * speed at most OG_PAD_LIFT_V (scaled by the square root of the rate over Speed 1's) and itself eased, so
+		 * a cliff the steer meets lifts the camera early and smoothly */
+		double lt = pad_lift_target(s, tl, tr, pa, pb);
+		float aw_lift = 1.0f - expf(-dt / OG_PAD_COR_WIDEN), ac_omax = 1.0f - expf(-dt / OG_PAD_OMAX_CLOSE);
+		if (first_touch) {
+			s->pad_lift = s->pad_lift_t = (float)lt;
+			s->pad_lift_v = 0;
+		} else {
+			/* the target's own speed feeds forward (the rest camera sinking under a level shelf raises the lift
+			 * steadily), then the approach; both inside +-vmax */
+			float r1 = s->rate / (float)OG_BASE, vmax = OG_PAD_LIFT_V * sqrtf(r1 > 1.0f ? r1 : 1.0f);
+			float ff = dt > 0.0f ? ((float)lt - s->pad_lift_t) / dt : 0.0f;
+			ff = ff < -vmax ? -vmax : (ff > vmax ? vmax : ff);
+			s->pad_lift_t = (float)lt;
+			float vt = ff + ((float)lt - s->pad_lift) / OG_PAD_LIFT_TAU;
+			vt = vt < -vmax ? -vmax : (vt > vmax ? vmax : vt);
+			s->pad_lift_v += (vt - s->pad_lift_v) * (1.0f - expf(-dt / OG_PAD_LIFT_VTAU));
+			s->pad_lift += s->pad_lift_v * dt;
+		}
+		/* the sideways bound over the ground (og_camera): how far out on each side the ground stays under the
+		 * camera at its height now. It opens with two poles of OG_PAD_COR_WIDEN, so a glide held back by a cliff
+		 * goes on smoothly once the lift is over the top, and closes with two poles of OG_PAD_OMAX_CLOSE, so a
+		 * lift a little short of a gentle slope moves the camera in by a glide, not a jump (og_camera lifts it
+		 * over the ground meanwhile) */
+		double hfl = -1e9;
+		s->pad_omax_l = s->pad_omax_r = OG_PAD_STEER_X;
+		(void)camera_at(s, pa, pb, &hfl);
+		for (int side = 0; side < 2; side++) {
+			float ot = hfl > -1e8 ? (float)floor_reach(s, s->camZ, side ? 1 : -1, hfl, OG_PAD_STEER_X, pa, pb)
+					      : OG_PAD_STEER_X;
+			float *o1 = side ? &s->pad_omax_r1 : &s->pad_omax_l1, *o2 = side ? &s->pad_omax_r2 : &s->pad_omax_l2;
+			if (first_touch) {
+				*o1 = *o2 = ot;
+			} else {
+				*o1 += (ot - *o1) * (ot < *o1 ? ac_omax : aw_lift);
+				*o2 += (*o1 - *o2) * (*o1 < *o2 ? ac_omax : aw_lift);
+			}
+		}
+		s->pad_omax_l = s->pad_omax_l2;
+		s->pad_omax_r = s->pad_omax_r2;
 	} else {
 		s->pad_cor_on = 0;
 	}
