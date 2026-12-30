@@ -48,6 +48,8 @@ typedef struct {
 /* the speed bend to 90 % of its log range: 1 -> 2.5x needs 0.9 x ln 2.5 / OG_PAD_RATE_STEP = 17.3 steps of the
  * <= 5 %-per-step bound, so ~0.3 s is the fastest the no-jolt bound allows (0.12 s would need ~14 % per step) */
 #define OG_PAD_T90_SPEED 0.32f
+/* bent down: 1 -> 0.25x is a longer log distance, 0.9 x ln 4 / OG_PAD_RATE_STEP = 26.2 steps (27 frames, 0.45 s) */
+#define OG_PAD_T90_SPEED_DOWN 0.46f
 #define OG_PAD_HOME_TAU 0.14f    /* sticks home and Home, per pole (two poles: half way ~0.24 s, < 5 % at 0.75 s) */
 /* surge: the flight takes it as it is (og_world_drive adds no pole of its own), so these poles are its whole ease.
  * A full press is paced by the rate bound: 1 -> 1 + 1.5 x 0.9 is ln 2.35 / OG_PAD_RATE_STEP = 17.9 steps, so 90 %

@@ -60,6 +60,23 @@ static void pad_follow_and_home(void)
 	og_pad_set(&p, &z);
 	run(&p, 0.75f, &o);
 	CHECK(fabsf(o.speed_mul - 1.0f) <= 0.05f, "speed bend 0.75 s after release %.3f (want 1 +- 0.05)", o.speed_mul);
+	/* and bent down: 90 % of the way to OG_PAD_SPEED_MIN (log) within its own bound, then all the way */
+	og_pad_init(&p);
+	og_pad_in down = {0, 0, 0, -1, 0, 0};
+	og_pad_set(&p, &down);
+	int f90 = 0;
+	for (int i = 1; i <= 120 && !f90; i++) {
+		og_pad_step(&p, DT, &o);
+		if (logf(o.speed_mul) / logf(OG_PAD_SPEED_MIN) >= 0.9f)
+			f90 = i;
+	}
+	printf("speed bend down: 90 %% of its log range in %d frames (%.3f s, bound %.2f s)\n", f90, f90 / 60.0f,
+	       OG_PAD_T90_SPEED_DOWN);
+	CHECK(f90 > 0 && f90 / 60.0f <= OG_PAD_T90_SPEED_DOWN, "speed bend down: 90 %% at %.3f s (want <= %.2f)", f90 / 60.0f,
+	      OG_PAD_T90_SPEED_DOWN);
+	run(&p, 2.0f, &o);
+	CHECK(fabsf(o.speed_mul - OG_PAD_SPEED_MIN) < 0.01f, "speed bend full down %.3f (want %.2f)", o.speed_mul,
+	      OG_PAD_SPEED_MIN);
 }
 
 static int at_rest(const og_pad_out *o)
