@@ -650,7 +650,26 @@ float og_pad_lift_ahead(float rate)
  * functions; each entry is the largest of its neighbours plus 0.03. PAD_SUN_R: the farthest any part of a
  * sunflower reaches from its row's x, by height over its ground (6000 x 4 sunflowers, plus 0.06). A change to any
  * of these shader functions must be mirrored here and in tests/og_shapes.h, and the tables measured again: test_world's
- * pad_corridor flies the mirror and fails when the camera enters a shape. */
+ * pad_corridor flies the mirror and fails when the camera enters a shape.
+ *
+ * Not in the corridor: under()'s understory (the same lv 2 slices, cells of .95 u outside its own clearing
+ * max(Pm4.x .6, Pm3.y + .1, .5), size sc .7 .. 1.3). Every one of its plants can reach the camera's lowest height,
+ * og_pad_floor's OG_PAD_CLEAR (.35 u) over the ground bound, and the rest camera's eye (.55 .. 1.7 u) in the
+ * places that grow them; the tallest each draws (at sc 1.3; objectsPre() calls under() only where ly < 1.4, or
+ * 2.9 where ocotillo or yucca grow; under() itself stops at ly 1.3, 2.8 ocotillo, 2.4 yucca):
+ *  - fern(): ly <= .8 sc (1.04), |lx| <= sc;
+ *  - the bush (sp 1, crown() / bare() centred .32 sc up): held to 1.3 by under();
+ *  - rock(): limestone .3 sc x 1.06 (.41), the others rh = rw (.55 .. .85) x 1.06 (up to .67);
+ *  - pear(): 1.1 sc, held to 1.3;
+ *  - ocotillo(): 2.7 sc, held to 2.8 (stems .016 sc wide, the fire tips);
+ *  - yucca(): the rosette .67 sc (.87), the flower stalk to 2.3 sc, held to 2.4;
+ *  - fungi(): logs and caps about 1.0 .. 1.2.
+ * So steer (down, or sideways past the clearing) can pass through them, as the rest camera can where its eye is
+ * low (cypress and mushroom: .55). Mirroring them would take seven more shape mirrors in tests/og_shapes.h and
+ * their tables, the season key (keyNew / spOld picks the fern density per pixel during a season glide), and it
+ * would close most of the open-ground reach (the desert's cacti and rocks stand in about 40 .. 90 % of its
+ * cells). They are small next to a trunk or crown at the camera, and the host's pad_steer_sweep judges what they
+ * do to the picture. */
 #define PAD_NH 109
 #define PAD_H0 (-0.1)
 #define PAD_DH 0.1
