@@ -95,7 +95,8 @@ struct og_source {
 		int place, placeB, pending, target, journey, season, weather, w, h, iw, ih, frozen;
 		double band0, band1, camZ, T;
 		float time, rate, lift, sway, glide, covw;
-		float cam_x, cam_y, cam_yaw, floor; /* the camera (with the pad's offsets) and og_pad_floor under it */
+		og_wstate world; /* the flight as published: og_state works out the camera (with the pad's offsets) and
+				  * og_pad_floor under it from this when asked, so tick computes neither */
 		og_pad_out pad;
 		int nbf, nb, nf; /* the last drawn frame's on-screen birds + fireflies, birds, fireflies (og_state) */
 	} pub;
@@ -368,11 +369,17 @@ static void og_register_hotkeys(og_source *f)
 	}
 }
 
-/* og_state(out string json): the world as last published by tick (tests) */
+/* og_state(out string json): the world as last published by tick (tests); the camera and the floor under it are
+ * worked out here from that flight, not every tick */
 static void og_proc_state(void *data, calldata_t *cd)
 {
 	og_source *f = data;
-	pthread_mutex_lock(&f->mu);
+	float pa[OG_NPARAM][4], pb[OG_NPARAM][4];
+	pthread_mutex_lock(&f->mu); /* one snapshot: the camera from the same tick as the rest */
+	const og_wstate *w = &f->pub.world;
+	og_world_params(w, pa, pb);
+	og_cam cam = og_camera(w, pa, pb);
+	float floor_y = og_pad_floor(w, cam.x, cam.z, pa, pb);
 	struct dstr j = {0};
 	dstr_printf(&j,
 		    "{\"place\":%d,\"placeB\":%d,\"band\":[%.6f,%.6f],\"band_active\":%d,\"pending\":%d,\"journey\":%d,"
@@ -385,8 +392,8 @@ static void og_proc_state(void *data, calldata_t *cd)
 		    f->pub.pending, f->pub.journey, (double)f->pub.time, f->pub.season, f->pub.weather, f->pub.camZ,
 		    f->pub.T, (double)f->pub.rate, (double)f->pub.lift, (double)f->pub.sway, (double)f->pub.glide,
 		    f->pub.frozen, f->pub.w, f->pub.h, f->pub.iw, f->pub.ih, f->pub.nbf, f->pub.nb, f->pub.nf,
-		    (double)f->pub.covw, (double)f->pub.cam_x, (double)f->pub.cam_y, (double)f->pub.cam_yaw,
-		    (double)f->pub.floor, (double)f->pub.pad.steer_x, (double)f->pub.pad.steer_y, (double)f->pub.pad.look,
+		    (double)f->pub.covw, (double)cam.x, (double)cam.y, (double)cam.yaw,
+		    (double)floor_y, (double)f->pub.pad.steer_x, (double)f->pub.pad.steer_y, (double)f->pub.pad.look,
 		    (double)f->pub.pad.speed_mul, (double)f->pub.pad.surge, (double)f->pub.pad.mist, (double)f->pub.pad.bloom,
 		    (double)f->pub.pad.flash);
 	pthread_mutex_unlock(&f->mu);
@@ -623,15 +630,8 @@ static void og_proc_cue(void *data, calldata_t *cd)
 static void og_publish(og_source *f)
 {
 	const og_wstate *s = &f->world;
-	float pa[OG_NPARAM][4], pb[OG_NPARAM][4];
-	og_world_params(s, pa, pb);
-	og_cam cam = og_camera(s, pa, pb);
-	float floor_y = og_pad_floor(s, cam.x, cam.z, pa, pb);
 	pthread_mutex_lock(&f->mu);
-	f->pub.cam_x = cam.x;
-	f->pub.cam_y = cam.y;
-	f->pub.cam_yaw = cam.yaw;
-	f->pub.floor = floor_y;
+	f->pub.world = *s; /* og_state's camera and floor */
 	f->pub.pad = s->pad;
 	f->pub.place = s->place;
 	f->pub.placeB = s->placeB;
