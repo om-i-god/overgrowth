@@ -75,6 +75,17 @@ void og_pad_rebase_speed(og_pad *p, float residual)
 	p->out.speed_mul = expf(l);
 }
 
+float og_pad_speed_setting(float *pending, float setting)
+{
+	if (!pending || !(*pending > 0.0f))
+		return setting;
+	if (setting == *pending) { /* the writeback: the setting carries it (float -> double -> float is exact) */
+		*pending = 0.0f;
+		return setting;
+	}
+	return *pending;
+}
+
 static float pole(float dt, float tau) { return 1.0f - expf(-dt / tau); }
 
 static float rate_log(float lspeed, float surge) { return lspeed + logf(1.0f + OG_PAD_SURGE_GAIN * surge); }

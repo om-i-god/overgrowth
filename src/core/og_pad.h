@@ -96,6 +96,11 @@ void og_pad_home(og_pad *p);
  * all of it) at once, its control ignored until released; the caller moves the same factor into the flight's
  * speed in the same frame, so the rate does not change. */
 void og_pad_rebase_speed(og_pad *p, float residual);
+/* Keep speed's new Speed until its writeback lands: the settings' speed as the source applies it. *pending (0 = none)
+ * is the Speed a keep wrote; while it is pending, a settings update that still carries the old speed (an earlier
+ * cue's update running before the writeback) cannot overwrite it: the answer is *pending. The update carrying
+ * it clears *pending; after that the setting rules again. */
+float og_pad_speed_setting(float *pending, float setting);
 void og_pad_step(og_pad *p, float dt, og_pad_out *out);
 
 /* a JSON number at p, read the same in every C locale (strtod reads "0.5" as 0 under a comma locale): an optional

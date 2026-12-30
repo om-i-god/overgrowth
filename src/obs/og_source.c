@@ -89,6 +89,7 @@ struct og_source {
 	/* the controller (og_source_pad / og_source_cue, any thread): the latest raw input and the cues waiting */
 	og_pad_in pad_in;
 	int pad_in_new, cue_flash, cue_bloom, cue_home, cue_keep;
+	float speed_pending; /* Keep speed's Speed until its writeback's update lands (0 = none; og_pad_speed_setting) */
 	unsigned cue_rng; /* place_random */
 	struct {
 		int place, placeB, pending, target, journey, season, weather, w, h, iw, ih, frozen;
@@ -288,6 +289,8 @@ static void og_update(void *data, obs_data_t *st)
 		place = 0;
 
 	pthread_mutex_lock(&f->mu);
+	/* a Keep speed still writing back: an update that carries the old speed (an earlier cue's) keeps the new one */
+	p.speed = og_pad_speed_setting(&f->speed_pending, p.speed);
 	f->params = p;
 	/* only a change of the setting moves the place: a hotkey's place survives other settings changing */
 	if (place != f->place_seen) {
@@ -915,7 +918,8 @@ static void og_tick(void *data, float seconds)
 			s->speed_e *= ns / p.speed;
 		p.speed = ns;
 		pthread_mutex_lock(&f->mu);
-		f->params.speed = ns; /* until the writeback's update reads it back */
+		f->params.speed = ns;
+		f->speed_pending = ns; /* og_update keeps it until the writeback's update reads it back */
 		pthread_mutex_unlock(&f->mu);
 		og_setting_queue(f, OG_SC_SPEED, ns);
 	}

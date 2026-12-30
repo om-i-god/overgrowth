@@ -317,8 +317,32 @@ static void pad_parse_num(void)
 	printf("pad_parse_num: done\n");
 }
 
+/* Keep speed's pending Speed: an earlier cue's settings update still carrying the old speed must not overwrite it
+ * before the writeback lands */
+static void pad_keep_pending(void)
+{
+	float pend = 1.5f; /* Keep speed wrote 1.5 over a setting of 1.0 */
+	float a = og_pad_speed_setting(&pend, 1.0f);
+	CHECK(a == 1.5f && pend == 1.5f, "stale update: %g, pending %g (want 1.5, 1.5)", a, pend);
+	float b = og_pad_speed_setting(&pend, 1.5f);
+	CHECK(b == 1.5f && pend == 0.0f, "the writeback: %g, pending %g (want 1.5, 0)", b, pend);
+	float c = og_pad_speed_setting(&pend, 2.0f);
+	CHECK(c == 2.0f && pend == 0.0f, "a later typed change: %g, pending %g (want 2, 0)", c, pend);
+	/* two keeps before either writeback: only the latest clears it */
+	pend = 2.4f;
+	float d = og_pad_speed_setting(&pend, 1.5f);
+	CHECK(d == 2.4f && pend == 2.4f, "the first keep's writeback: %g, pending %g (want 2.4, 2.4)", d, pend);
+	float e = og_pad_speed_setting(&pend, 2.4f);
+	CHECK(e == 2.4f && pend == 0.0f, "the second keep's writeback: %g, pending %g (want 2.4, 0)", e, pend);
+	float none = 0.0f;
+	CHECK(og_pad_speed_setting(&none, 0.75f) == 0.75f && none == 0.0f, "nothing pending: the setting");
+	CHECK(og_pad_speed_setting(NULL, 0.75f) == 0.75f, "NULL pending: the setting");
+	printf("pad_keep_pending: done\n");
+}
+
 int main(void)
 {
+	pad_keep_pending();
 	pad_parse_num();
 	pad_radial_deadzone();
 	pad_follow_and_home();
