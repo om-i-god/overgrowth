@@ -2722,13 +2722,9 @@ static void case_pad_jump(void)
 	int bad = 0;
 	char why[2048] = "";
 	double worst_rate = 0;
-	const char *dbg = getenv("OG_PAD_DEBUG"); /* <bend>: print that bend's frames (OG_PAD_DEBUG_PLACE: 0..2) */
-	int dbg_pl = getenv("OG_PAD_DEBUG_PLACE") ? atoi(getenv("OG_PAD_DEBUG_PLACE")) : 0;
 	for (int pi = 0; pi < 3; pi++) {
 		for (int bi = 0; bi <= NB; bi++) {
 			int mash = bi == NB, fly = !mash && B[bi].fly, home = !mash && !strcmp(B[bi].name, "home");
-			if (dbg && (pi != dbg_pl || strcmp(dbg, mash ? "mash" : B[bi].name)))
-				continue; /* debugging one bend */
 			if (getenv("OG_PAD_ONLY") && !case_listed(getenv("OG_PAD_ONLY"), mash ? "mash" : B[bi].name))
 				continue; /* OG_PAD_ONLY=<bend>[,<bend>...]: only those */
 			obs_source_t *s = make_source("og_padj", PL[pi], NULL);
@@ -2738,8 +2734,6 @@ static void case_pad_jump(void)
 				if (!fly)
 					view(s, "{\"t\":10}");
 				frame f = step(s, n == 20, NULL);
-				if (n == 20 && dbg)
-					write_ppm(&f, "paddbg_000");
 				if (n == 20)
 					jumps_frame(&j, f, 0);
 				else
@@ -2767,26 +2761,7 @@ static void case_pad_jump(void)
 				if (!fly)
 					view(s, "{\"t\":10}");
 				frame f = step(s, 1, NULL);
-				if (dbg && !strcmp(dbg, mash ? "mash" : B[bi].name) && pi == dbg_pl) {
-					og_state ds = get_state(s);
-					calldata_t dc = {0};
-					proc_handler_call(obs_source_get_proc_handler(s), "og_state", &dc);
-					const char *dj = calldata_string(&dc, "json");
-					printf("    %3d tile %.4f lift %.3f mist %.4f camZ %.4f cam_y %.4f T %.4f\n", n,
-					       tile_max_diff(&j.prev, &f), ds.lift, json_num(dj, "mist", -1), ds.camZ,
-					       json_num(dj, "cam_y", -1), ds.T);
-					calldata_free(&dc);
-					if (n <= 3 || (n >= 88 && n <= 96)) {
-						char nm[64];
-						snprintf(nm, sizeof(nm), "paddbg_%03d", n);
-						write_ppm(&f, nm);
-					}
-				}
-				int dtile = getenv("OG_PAD_DEBUG_TILE") ? atoi(getenv("OG_PAD_DEBUG_TILE")) : 0;
-				double l0 = j.L[dtile];
 				jumps_frame(&j, f, n);
-				if (dbg) /* OG_PAD_DEBUG_TILE=<ty x 8 + tx>: that tile's step each frame */
-					printf("    %3d tile[%d] step %.4f\n", n, dtile, j.L[dtile] - l0);
 				double r = get_state(s).speed_eff;
 				if (prev_rate > 0) {
 					double d = fabs(r / prev_rate - 1);
@@ -2799,10 +2774,6 @@ static void case_pad_jump(void)
 			double st, pa;
 			int at;
 			double sh = jumps_share(&j, &st, &pa, &at);
-			if (dbg)
-				for (int k = 0; k < TILES * TILES; k++)
-					if (j.L[k] >= JUMP_MIN_PATH && j.S[k] / j.L[k] >= sh - 1e-9)
-						printf("    worst tile x %d y %d\n", k % TILES, k / TILES);
 			/* it did something: a pinned bend moved a tile (at >= 0), a flown one bent the rate by 30 %, the mash
 			 * changed the place (asked for), the season and the weather */
 			og_state s1 = get_state(s);
