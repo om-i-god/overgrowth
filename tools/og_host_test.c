@@ -7,6 +7,8 @@
  * Prints `PASS <case>` or `FAIL <case>: why` per case and exits non-zero on any FAIL. Every source runs
  * with OG_FIXED_DT=0.0166667 (one fixed step per OBS tick; `drift` uses 0.1) and OG_SEED=1 (a reproducible
  * Journey). The harness waits for each OBS tick before it draws, so consecutive frames are consecutive steps.
+ * macOS: while OBS is open it renders nothing and exits 77 (ctest: Skipped), so a test run can't take the GPU from a
+ * live show; OG_HOST_WITH_OBS=1 runs it anyway.
  * OG_NO_BUDGET=1 skips `budget` (FAIL when a place's Draw is over DRAW_BUDGET_MS at 480x270; not in ctest's `host`). `compile`, `parity`, `looks`, `sweep`
  * and `steady` run only when named. Snaps (.ppm) go to <out_dir> (tools/contact.sh tiles the places). */
 #include <obs.h>
@@ -25,6 +27,7 @@
 #include "obs/og_migrate.h"
 
 #define OBS_APP "/Applications/OBS.app/Contents"
+#define EXIT_OBS_OPEN 77 /* CMakeLists.txt SKIP_RETURN_CODE */
 #define CANVAS_W 1280
 #define CANVAS_H 720
 #define HOST_BASE_ALLOCS 2 /* bmem allocations libobs itself leaves after obs_shutdown in this harness */
@@ -3096,6 +3099,12 @@ int main(int argc, char **argv)
 		return 2;
 	}
 	setvbuf(stdout, NULL, _IONBF, 0);
+#ifdef __APPLE__
+	if (!getenv("OG_HOST_WITH_OBS") && system("/usr/bin/pgrep -x OBS >/dev/null 2>&1") == 0) {
+		printf("SKIP og_host_test: OBS is open; quit it first (OG_HOST_WITH_OBS=1 runs anyway)\n");
+		return EXIT_OBS_OPEN;
+	}
+#endif
 	const char *plugin = argv[1], *only = argc > 3 ? argv[3] : NULL;
 	out_dir = argv[2];
 #ifdef _WIN32

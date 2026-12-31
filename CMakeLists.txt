@@ -179,5 +179,6 @@ if(OG_OBS_OK)
 endif()
 if(OG_OBS_OK AND APPLE)
   add_test(NAME host COMMAND og_host_test "${CMAKE_BINARY_DIR}/overgrowth.plugin" "${CMAKE_BINARY_DIR}/host")
-  set_tests_properties(host PROPERTIES ENVIRONMENT "OG_NO_BUDGET=1;OG_FIXED_DT=0.0166667" TIMEOUT 5400)
+  set_tests_properties(host PROPERTIES ENVIRONMENT "OG_NO_BUDGET=1;OG_FIXED_DT=0.0166667" TIMEOUT 5400
+    SKIP_RETURN_CODE 77) # 77: OBS is open, so the host left the GPU alone
 endif()

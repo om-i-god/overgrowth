@@ -102,16 +102,15 @@ There are two ways the controller reaches Overgrowth:
   else to install). Plug in a controller any time, before or after OBS starts; the first one connected
   plays, and a second one takes over if the first is unplugged. Buttons are read by position, so the face
   buttons below are named by where they sit (the letters in brackets are the usual labels on a standard
-  gamepad). SELECT and START
-  act when you let go of them; pressed together they do nothing.
+  gamepad). SELECT and START act when you let go of them; pressed together they do nothing.
 - **With Recur.** When Recur is loaded, Recur owns the controller and Overgrowth's own reader stays out of
   the way, so a press never acts twice. SELECT + START moves the controller between Recur, Text Animation
   and Overgrowth, and in Overgrowth's turn it plays Overgrowth with the same mapping. Driving Overgrowth
   with Recur installed needs a Recur with its Overgrowth mode (the controller hand-off). With an older Recur
   loaded, one without the hand-off, Overgrowth's own reader stays off and the controller plays Recur only.
 
-The controller plays the Overgrowth source in the program scene (in Studio Mode as well), or else the first
-Overgrowth source showing anywhere. When the controller is unplugged, when Recur takes it, or when the show
+The controller plays the Overgrowth source in the program scene (in Studio Mode as well), or else one that is
+live inside a nested scene, or else the first Overgrowth source showing anywhere. When the controller is unplugged, when Recur takes it, or when the show
 moves to another Overgrowth source, the source it was playing lets go and every bend glides home.
 
 | Control | What it does |
@@ -204,6 +203,9 @@ macOS, with OBS installed in `/Applications`:
 tools/fetch-deps.sh
 cmake -S . -B build && cmake --build build -j2 && ctest --test-dir build
 ```
+
+Quit OBS before running the tests: `host` renders on the GPU, so while OBS is open it skips itself (ctest shows
+`Skipped`) and only the core tests run.
 
 `ctest` runs the core tests and `host`, which loads the plugin into the real libobs headless and checks
 it frame by frame: every place, time, season and weather, the grow-in, Drift, far flight and the audio

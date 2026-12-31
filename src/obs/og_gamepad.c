@@ -68,6 +68,15 @@ static bool scene_item_cb(obs_scene_t *scene, obs_sceneitem_t *item, void *param
 	return !found[0];
 }
 
+/* on the program output, however deep (a scene inside the program scene; never Studio Mode's preview alone) */
+static bool active_cb(void *param, obs_source_t *s)
+{
+	char *found = param;
+	if (is_overgrowth(s) && obs_source_active(s) && !obs_source_removed(s))
+		snprintf(found, OG_PADLOGIC_UUID, "%s", obs_source_get_uuid(s));
+	return !found[0];
+}
+
 static bool showing_cb(void *param, obs_source_t *s)
 {
 	char *found = param;
@@ -76,8 +85,8 @@ static bool showing_cb(void *param, obs_source_t *s)
 	return !found[0];
 }
 
-/* the source to play: the Overgrowth source in the program scene, else the first one showing, else "". The program
- * scene is output channel 0's (the frontend's transition: its active source), the scene obs_frontend_get_current_scene
+/* the source to play: the Overgrowth source in the program scene, else the first one live on the program output
+ * (in a nested scene), else the first one showing (preview, projector), else "". The program scene is output channel 0's (the frontend's transition: its active source), the scene obs_frontend_get_current_scene
  * names in and out of Studio Mode, read through libobs because it is safe off the UI thread. */
 static void look_up_target(char out[OG_PADLOGIC_UUID])
 {
@@ -94,6 +103,8 @@ static void look_up_target(char out[OG_PADLOGIC_UUID])
 			obs_scene_enum_items(scene, scene_item_cb, out);
 		obs_source_release(prog);
 	}
+	if (!out[0])
+		obs_enum_sources(active_cb, out);
 	if (!out[0])
 		obs_enum_sources(showing_cb, out);
 }

@@ -30,6 +30,16 @@ Run this on your own setup before show day. Tick as you go.
 - [ ] Press each key mid-song. The place should grow in and the **Place** setting should follow. At Speed 1 the far edge of the view starts to turn within about 2 s (the new place fades in there over about 4 s), you are in it after about 19 s and it is all around you after about 38 s: press a little ahead of the song.
 - [ ] Mind the wait: a key pressed less than about 42 s after the previous place change (Speed 1, default Grow-in) waits for that grow-in to finish, then shows about 2 s later. With Journey on, a key in the first ~25 s after Journey's last place arrived shows in about 2 s; later it waits for Journey's next grow-in.
 
+## Controller
+
+- [ ] Connect the controller. With Recur installed, press SELECT + START until Recur's panel says **PLAYING OVERGROWTH**. Without Recur it plays Overgrowth straight away.
+- [ ] Steer fully left and right in the old-growth forest and at the falls. The camera should slide past the trunks and climb the cliffs without a hop.
+- [ ] Hold R2 (surge) and L2 (mist) through a loud passage, then let go. Both should swell in and fade out.
+- [ ] Try the D-pad (places and seasons), L / R (weather) and the L3 click (time of day). Press **bottom face (B)** to bring every bend back to rest.
+- [ ] Bend the speed with the right stick and click R3 to keep it. The **Speed** setting should follow.
+- [ ] Switch the controller off mid-bend. The picture should glide home. Back on within 30 s, it should still be playing Overgrowth.
+- [ ] Change to a scene without Overgrowth and back. The controller should pick it up again without SELECT + START.
+
 ## Frame time in real OBS
 
 - [ ] Open **View > Stats** with Overgrowth on the show canvas at Pixel size 480 x 270.
@@ -56,4 +66,5 @@ Run this on your own setup before show day. Tick as you go.
 - [ ] Add (or show) the Overgrowth source before doors. After a plugin update the first draw on this Mac takes about 2 to 3 s once (the shader compiles); do it before the audience is in.
 - [ ] Confirm the audio source still shows movement on the meters before doors.
 - [ ] Re-check Stats once on the show machine at the show resolution.
+- [ ] Charge the controller, connect it and check it plays Overgrowth.
 - [ ] Confirm every hotkey you plan to use still fires.
