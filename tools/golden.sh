@@ -10,6 +10,11 @@
 #
 #   sh tools/golden.sh                    # build/overgrowth.plugin
 set -eu
+# the host skips itself while OBS is open; stop here rather than go on with an earlier run's frames
+if [ -z "${OG_HOST_WITH_OBS:-}" ] && pgrep -x OBS >/dev/null 2>&1; then
+  echo "OBS is open; quit it first (OG_HOST_WITH_OBS=1 runs anyway)" >&2
+  exit 77
+fi
 root=$(cd "$(dirname "$0")/.." && pwd)
 plugin=${1:-$root/build/overgrowth.plugin}
 host=${OG_HOST_TEST:-$root/build/og_host_test}
