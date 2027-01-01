@@ -20,10 +20,6 @@ plugin=${1:-$root/build/overgrowth.plugin}
 host=${OG_HOST_TEST:-$root/build/og_host_test}
 out=$root/out/golden
 gold=$root/tests/golden
-if pgrep -x OBS >/dev/null; then
-	echo "golden.sh: OBS is running; quit it first" >&2
-	exit 1
-fi
 mkdir -p "$out" "$gold"
 rm -f "$out"/compile_draw_*.ppm "$gold"/gl_*.png
 (cd "$root" && OG_NO_BUDGET=1 OG_PIXEL_STATES="@$root/tools/parity_states.txt" "$host" "$plugin" "$out" compile) |
